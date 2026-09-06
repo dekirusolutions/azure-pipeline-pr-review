@@ -1,6 +1,10 @@
-# AI Pull Request Reviewer for Azure DevOps
+<div align="center">
+  <img src="images/logo.png" alt="AI PR Reviewer Logo" width="160" height="160" />
+  <h1>AI Pull Request Reviewer for Azure DevOps</h1>
+  <p><b>Intelligent, autonomous AI agent task for deep, multi-level Pull Request code reviews.</b></p>
+</div>
 
-An intelligent, autonomous AI agent task for Azure DevOps build pipelines to perform deep, multi-level Pull Request code reviews.
+<br/>
 
 Instead of naively inspecting unified git diffs in isolation, this extension equips an AI agent with an interactive inspection harness. The agent can:
 - List modified files, change types, and addition/deletion metrics.
