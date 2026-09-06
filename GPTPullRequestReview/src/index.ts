@@ -3,6 +3,7 @@ import { loadConfig } from "./config";
 import { createAIClient } from "./provider";
 import { listChangedFiles } from "./harness/git";
 import { CommentStore } from "./harness/comments";
+import { ReviewProgressTracker } from "./harness/tracker";
 import { runAgentLoop } from "./agent/loop";
 import { AzureDevOpsClient } from "./ado/client";
 import log from "./log";
@@ -46,8 +47,11 @@ async function run() {
     // Initialize harness comment store
     const commentStore = new CommentStore();
 
+    // Initialize persistent review progress tracker
+    const tracker = new ReviewProgressTracker(changedFiles, commentStore);
+
     // Run the autonomous agent loop
-    await runAgentLoop(session, config, changedFiles, commentStore);
+    await runAgentLoop(session, config, changedFiles, commentStore, tracker);
 
     // Azure DevOps API Client
     const adoClient = new AzureDevOpsClient(config);

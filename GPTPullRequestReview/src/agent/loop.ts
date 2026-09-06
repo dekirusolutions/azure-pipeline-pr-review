@@ -2,16 +2,66 @@ import OpenAI from "openai";
 import { AIClientSession } from "../provider";
 import { TaskConfig } from "../config";
 import { CommentStore } from "../harness/comments";
+import { ReviewProgressTracker } from "../harness/tracker";
 import { ChangedFile } from "../harness/types";
 import { AGENT_TOOLS, executeToolCall } from "./tools";
 import { buildSystemPrompt, buildInitialUserMessage } from "./prompt";
 import log from "../log";
 
+/**
+ * Compacts older bulky diff or file-reading tool messages for files that have now been marked as reviewed.
+ * Preserves message structure and tool_call_id to maintain OpenAI API schema requirements while drastically
+ * shrinking context token usage.
+ */
+function compactToolHistory(
+  messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
+  filePath: string,
+  notes?: string
+): number {
+  let prunedCount = 0;
+  const cleanTarget = filePath.replace(/^[\\/]+/, "").toLowerCase();
+
+  // Find all tool call IDs associated with this file path
+  const targetToolCallIds = new Set<string>();
+
+  for (const msg of messages) {
+    if (msg.role === "assistant" && msg.tool_calls) {
+      for (const call of msg.tool_calls) {
+        if (call.type === "function" && (call.function.name === "get_diff" || call.function.name === "read_file")) {
+          try {
+            const args = JSON.parse(call.function.arguments || "{}");
+            const argPath = (args.filePath || "").replace(/^[\\/]+/, "").toLowerCase();
+            if (argPath === cleanTarget) {
+              targetToolCallIds.add(call.id);
+            }
+          } catch {
+            // Ignore parse errors
+          }
+        }
+      }
+    }
+  }
+
+  // Replace tool outputs with compact receipt
+  for (const msg of messages) {
+    if (msg.role === "tool" && targetToolCallIds.has(msg.tool_call_id)) {
+      if (typeof msg.content === "string" && msg.content.length > 250) {
+        const originalLength = msg.content.length;
+        msg.content = `[Context compacted: '${filePath}' has been evaluated. Notes: "${notes || "verified"}". (${originalLength} chars pruned)]`;
+        prunedCount++;
+      }
+    }
+  }
+
+  return prunedCount;
+}
+
 export async function runAgentLoop(
   session: AIClientSession,
   config: TaskConfig,
   changedFiles: ChangedFile[],
-  commentStore: CommentStore
+  commentStore: CommentStore,
+  tracker: ReviewProgressTracker
 ): Promise<void> {
   const { client, model } = session;
 
@@ -70,6 +120,7 @@ export async function runAgentLoop(
           const toolResult = await executeToolCall(toolName, toolArgs, {
             targetBranch: config.targetBranch,
             commentStore,
+            tracker,
             maxFileReadLines: config.maxFileReadLines,
           });
 
@@ -78,6 +129,21 @@ export async function runAgentLoop(
             tool_call_id: toolCall.id,
             content: toolResult,
           });
+
+          // If a file was marked reviewed or skipped, compact past tool outputs for this file
+          if (toolName === "mark_file_reviewed" || toolName === "skip_file_review") {
+            try {
+              const parsed = JSON.parse(toolArgs || "{}");
+              if (parsed.filePath) {
+                const pruned = compactToolHistory(messages, parsed.filePath, parsed.notes || parsed.reason);
+                if (pruned > 0) {
+                  log.info(`Compacted ${pruned} bulky context message(s) for '${parsed.filePath}'.`);
+                }
+              }
+            } catch {
+              // Ignore parse errors
+            }
+          }
         }
       }
     }
@@ -88,25 +154,35 @@ export async function runAgentLoop(
       return;
     }
 
-    // If the model did not call any tools and provided text, treat as final completion
+    // If the model did not call any tools and provided text, check if all files are reviewed
     if (!assistantMsg.tool_calls || assistantMsg.tool_calls.length === 0) {
-      log.info(`Agent provided response with no further tool calls. Concluding review.`);
-      if (!commentStore.getSummary() && assistantMsg.content) {
-        commentStore.setSummary(assistantMsg.content);
+      if (tracker.isAllReviewed()) {
+        log.info(`Agent provided final response and all files are reviewed. Concluding.`);
+        if (!commentStore.getSummary() && assistantMsg.content) {
+          commentStore.setSummary(assistantMsg.content);
+        }
+        commentStore.markFinished();
+        return;
+      } else {
+        const pendingCount = tracker.getPendingFiles().length;
+        log.info(`Agent provided text without tools, but ${pendingCount} file(s) remain pending. Prompting to continue.`);
+        messages.push({
+          role: "user",
+          content: `There are still ${pendingCount} unreviewed file(s) remaining in this Pull Request. Please inspect them or call skip_file_review before finishing.\n\n${tracker.getStatusReport()}`,
+        });
       }
-      commentStore.markFinished();
-      return;
     }
   }
 
-  // If we exit the loop because max_iterations was reached
+  // If loop exits because max_iterations was reached
   if (!commentStore.isFinished()) {
+    const pending = tracker.getPendingFiles().length;
     log.warn(
-      `Agent reached the maximum iteration limit (${config.maxIterations}) without explicit finish. Publishing all staged comments.`
+      `Agent reached the maximum iteration limit (${config.maxIterations}) with ${pending} file(s) pending. Finalizing review.`
     );
     if (!commentStore.getSummary()) {
       commentStore.setSummary(
-        `### Pull Request Review Summary\n\n*Review completed upon reaching the maximum allowed agent iterations (${config.maxIterations}). Please inspect individual comments below for findings.*`
+        `### Pull Request Review Summary\n\n*Review completed upon reaching the maximum allowed agent iterations (${config.maxIterations}). ${pending} file(s) were pending at timeout.*\n\n${tracker.getStatusReport()}`
       );
     }
     commentStore.markFinished();
