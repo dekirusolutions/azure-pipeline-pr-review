@@ -1,8 +1,8 @@
 {
   "manifestVersion": 1,
   "id": "AIPullRequestReview",
-  "name": "OpenAI Pull Request Review (Fork)",
-  "version": "0.0.24",
+  "name": "AI Pull Request Reviewer",
+  "version": "1.0.0",
   "publisher": "DekiruSolutionsAB",
   "galleryFlags": [
     "Preview",
@@ -13,7 +13,7 @@
       "id": "Microsoft.VisualStudio.Services"
     }
   ],
-  "description": "A task for reviewing Pull Requests using OpenAI-compatible API",
+  "description": "Autonomous AI agent task for deep, multi-level Pull Request code reviews supporting Ollama, Azure OpenAI, and OpenAI.",
   "categories": [
     "Azure Pipelines"
   ],
@@ -22,9 +22,12 @@
   },
   "tags": [
     "OpenAI",
-    "GPT",
+    "AzureOpenAI",
+    "Ollama",
+    "Agent",
     "pullRequest",
-    "review"
+    "review",
+    "codeReview"
   ],
   "files": [
     {

@@ -1,0 +1,133 @@
+import { SimpleGitOptions, SimpleGit, simpleGit } from "simple-git";
+import * as tl from "azure-pipelines-task-lib/task";
+import binaryExtensions from "binary-extensions";
+import { getFileExtension } from "../utils";
+import { ChangedFile } from "./types";
+import log from "../log";
+
+function getBaseDir(): string {
+  return tl.getVariable("System.DefaultWorkingDirectory") || process.cwd();
+}
+
+const gitOptions: Partial<SimpleGitOptions> = {
+  baseDir: getBaseDir(),
+  binary: "git",
+};
+
+export const git: SimpleGit = simpleGit(gitOptions);
+
+let isInitialized = false;
+
+export async function initGit(): Promise<void> {
+  if (isInitialized) return;
+  try {
+    await git.addConfig("core.pager", "cat");
+    await git.addConfig("core.quotepath", "false");
+    log.info("Fetching target git branches...");
+    await git.fetch();
+    isInitialized = true;
+  } catch (err: any) {
+    log.warn(`Warning during git initialization: ${err.message}`);
+  }
+}
+
+export async function listChangedFiles(targetBranch: string): Promise<ChangedFile[]> {
+  await initGit();
+
+  // Get detailed diff summary with insertions and deletions
+  const summary = await git.diffSummary([targetBranch]);
+
+  // Also get name-status to distinguish Added, Modified, Deleted, Renamed
+  const rawStatus = await git.diff([targetBranch, "--name-status"]);
+  const statusMap = new Map<string, "added" | "modified" | "deleted" | "renamed">();
+
+  for (const line of rawStatus.split("\n")) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length >= 2) {
+      const code = parts[0].charAt(0).toUpperCase();
+      const path = parts[parts.length - 1];
+      let status: "added" | "modified" | "deleted" | "renamed" = "modified";
+      if (code === "A") status = "added";
+      else if (code === "D") status = "deleted";
+      else if (code === "R") status = "renamed";
+      else status = "modified";
+      statusMap.set(path, status);
+    }
+  }
+
+  const result: ChangedFile[] = summary.files.map((f) => {
+    const ext = getFileExtension(f.file);
+    const isBinary = f.binary || binaryExtensions.includes(ext.toLowerCase());
+    const status = statusMap.get(f.file) ?? "modified";
+    const additions = "insertions" in f ? (f as any).insertions : 0;
+    const deletions = "deletions" in f ? (f as any).deletions : 0;
+    return {
+      path: f.file,
+      status,
+      additions,
+      deletions,
+      binary: isBinary,
+    };
+  });
+
+  log.verbose(`Detected ${result.length} changed files.`);
+  return result;
+}
+
+export async function getDiff(targetBranch: string, filePath?: string): Promise<string> {
+  await initGit();
+  const args = [targetBranch];
+  if (filePath) {
+    args.push("--", filePath);
+  }
+  const diff = await git.diff(args);
+
+  // Guard against massive diff outputs blowing up the LLM context
+  const MAX_DIFF_LENGTH = 30000;
+  if (diff.length > MAX_DIFF_LENGTH) {
+    const truncated = diff.substring(0, MAX_DIFF_LENGTH);
+    return `${truncated}\n\n[Diff truncated: showing first ${MAX_DIFF_LENGTH} characters. Use get_diff(filePath) or read_file to inspect specific files.]`;
+  }
+
+  return diff.length > 0 ? diff : "No diff found for the specified target.";
+}
+
+export async function getCommitLog(
+  targetBranch: string,
+  maxCount: number = 10,
+  filePath?: string
+): Promise<string> {
+  await initGit();
+  const count = Math.min(Math.max(maxCount, 1), 50);
+  const logArgs = [
+    `${targetBranch}..HEAD`,
+    `-n`,
+    `${count}`,
+    `--pretty=format:%h | %an | %ad | %s`,
+    `--date=short`,
+  ];
+  if (filePath) {
+    logArgs.push("--", filePath);
+  }
+
+  try {
+    const raw = await git.raw(["log", ...logArgs]);
+    return raw.trim().length > 0 ? raw : "No commit history found in the PR range.";
+  } catch (err: any) {
+    return `Unable to fetch commit log: ${err.message}`;
+  }
+}
+
+export async function getFileAtCommit(filePath: string, commitOrRef: string): Promise<string> {
+  await initGit();
+  try {
+    const content = await git.show([`${commitOrRef}:${filePath}`]);
+    const MAX_CONTENT_LENGTH = 30000;
+    if (content.length > MAX_CONTENT_LENGTH) {
+      return `${content.substring(0, MAX_CONTENT_LENGTH)}\n\n[File content truncated at ${MAX_CONTENT_LENGTH} characters]`;
+    }
+    return content;
+  } catch (err: any) {
+    return `Error reading file at ref '${commitOrRef}': ${err.message}`;
+  }
+}

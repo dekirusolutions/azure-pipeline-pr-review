@@ -1,0 +1,131 @@
+# Azure Pipelines workflow for building, packaging, and publishing the extension to Visual Studio Marketplace.
+# This pipeline is configured to run ONLY manually.
+
+trigger: none
+pr: none
+
+parameters:
+  - name: versionBump
+    displayName: "Version Bump"
+    type: string
+    default: "patch"
+    values:
+      - "patch"
+      - "minor"
+      - "major"
+      - "none"
+
+  - name: publishToMarketplace
+    displayName: "Publish to Marketplace"
+    type: boolean
+    default: true
+
+  - name: shareWith
+    displayName: "Share With Org (optional, for private preview)"
+    type: string
+    default: ""
+
+pool:
+  vmImage: "ubuntu-latest"
+
+variables:
+  # Store the Visual Studio Marketplace Personal Access Token (PAT)
+  # in pipeline variables or Azure Key Vault with name 'MARKETPLACE_TOKEN'.
+  - name: isMainBranch
+    value: $[eq(variables['Build.SourceBranch'], 'refs/heads/main')]
+
+steps:
+  - checkout: self
+    persistCredentials: true
+    displayName: "Checkout repository"
+
+  - task: NodeTool@0
+    inputs:
+      versionSpec: "20.x"
+    displayName: "Setup Node.js 20.x"
+
+  - script: |
+      node -e '
+        const fs = require("fs");
+        const bump = "${{ parameters.versionBump }}";
+        if (bump === "none") {
+          console.log("Skipping version bump.");
+          process.exit(0);
+        }
+
+        // 1. Bump vss-extension.json
+        const extPath = "vss-extension.json";
+        const ext = JSON.parse(fs.readFileSync(extPath, "utf8"));
+        const extParts = ext.version.split(".").map(Number);
+        if (bump === "major") { extParts[0]++; extParts[1] = 0; extParts[2] = 0; }
+        else if (bump === "minor") { extParts[1]++; extParts[2] = 0; }
+        else if (bump === "patch") { extParts[2]++; }
+        ext.version = extParts.join(".");
+        fs.writeFileSync(extPath, JSON.stringify(ext, null, 2) + "\n");
+        console.log("Updated vss-extension.json version to " + ext.version);
+
+        // 2. Bump GPTPullRequestReview/task.json
+        const taskPath = "GPTPullRequestReview/task.json";
+        const task = JSON.parse(fs.readFileSync(taskPath, "utf8"));
+        if (bump === "major") { task.version.Major++; task.version.Minor = 0; task.version.Patch = 0; }
+        else if (bump === "minor") { task.version.Minor++; task.version.Patch = 0; }
+        else if (bump === "patch") { task.version.Patch++; }
+        fs.writeFileSync(taskPath, JSON.stringify(task, null, 2) + "\n");
+        console.log("Updated task.json version to " + task.version.Major + "." + task.version.Minor + "." + task.version.Patch);
+      '
+    displayName: "Bump Extension and Task versions"
+
+  - script: |
+      cd GPTPullRequestReview
+      npm ci
+      npm run build
+    displayName: "Install dependencies and compile TypeScript"
+
+  - script: |
+      mkdir -p $(Build.ArtifactStagingDirectory)/vsix
+      npx tfx-cli extension create --manifest-globs vss-extension.json --output-path $(Build.ArtifactStagingDirectory)/vsix
+    displayName: "Package extension to VSIX"
+
+  - task: PublishBuildArtifacts@1
+    inputs:
+      PathtoPublish: "$(Build.ArtifactStagingDirectory)/vsix"
+      ArtifactName: "extension-vsix"
+      publishLocation: "Container"
+    displayName: "Publish VSIX as pipeline artifact"
+
+  - script: |
+      VSIX_FILE=$(find $(Build.ArtifactStagingDirectory)/vsix -name "*.vsix" | head -n 1)
+      if [ -z "$VSIX_FILE" ]; then
+        echo "##vso[task.logissue type=error]No .vsix file found in staging directory."
+        exit 1
+      fi
+
+      echo "Found VSIX package: $VSIX_FILE"
+      
+      SHARE_FLAG=""
+      if [ -n "${{ parameters.shareWith }}" ]; then
+        SHARE_FLAG="--share-with ${{ parameters.shareWith }}"
+        echo "Sharing extension with: ${{ parameters.shareWith }}"
+      fi
+
+      if [ -z "$MARKETPLACE_TOKEN" ]; then
+        echo "##vso[task.logissue type=warning]MARKETPLACE_TOKEN variable is not set. Skipping marketplace publishing."
+        exit 0
+      fi
+
+      npx tfx-cli extension publish --vsix "$VSIX_FILE" --token "$MARKETPLACE_TOKEN" $SHARE_FLAG
+    env:
+      MARKETPLACE_TOKEN: $(MARKETPLACE_TOKEN)
+    condition: and(succeeded(), eq('${{ parameters.publishToMarketplace }}', true))
+    displayName: "Publish extension to Visual Studio Marketplace"
+
+  - script: |
+      if [ "${{ parameters.versionBump }}" != "none" ]; then
+        git config user.name "azure-pipelines[bot]"
+        git config user.email "azure-pipelines[bot]@users.noreply.azure.com"
+        git add vss-extension.json GPTPullRequestReview/task.json
+        git commit -m "chore(release): bump version [skip ci]" || echo "No changes to commit."
+        git push origin HEAD:$(Build.SourceBranchName) || echo "Unable to push commit."
+      fi
+    condition: and(succeeded(), eq(variables.isMainBranch, true), ne('${{ parameters.versionBump }}', 'none'))
+    displayName: "Commit and push bumped version (main branch only)"

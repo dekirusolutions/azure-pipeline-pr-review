@@ -1,83 +1,83 @@
 import * as tl from "azure-pipelines-task-lib/task";
-import { Configuration, OpenAIApi } from "openai";
-import { deleteExistingComments } from "./pr";
-import { reviewFile } from "./review";
-import { getTargetBranchName } from "./utils";
-import { getChangedFiles } from "./git";
-import https from "https";
+import { loadConfig } from "./config";
+import { createAIClient } from "./provider";
+import { listChangedFiles } from "./harness/git";
+import { CommentStore } from "./harness/comments";
+import { runAgentLoop } from "./agent/loop";
+import { AzureDevOpsClient } from "./ado/client";
 import log from "./log";
 
 async function run() {
   try {
-    if (tl.getVariable("Build.Reason") !== "PullRequest") {
+    const buildReason = tl.getVariable("Build.Reason");
+    if (buildReason !== "PullRequest") {
       tl.setResult(
         tl.TaskResult.Skipped,
-        "This task should be run only when the build is triggered from a Pull Request."
+        `Task skipped: Trigger build reason is '${buildReason}', expected 'PullRequest'.`
       );
       return;
     }
 
-    const useOpenAi = tl.getInputRequired("provider") === "OpenAI";
+    log.info("Parsing task configuration...");
+    const config = loadConfig();
 
-    let openai: OpenAIApi | undefined;
-    const supportSelfSignedCertificate = tl.getBoolInput(
-      "support_self_signed_certificate"
-    );
+    log.info(`Target Branch: ${config.targetBranch}`);
+    log.info(`PR ID: ${config.pullRequestId || "unknown"}`);
+    log.info(`Repository: ${config.repoName || "unknown"}`);
 
-    const apiKey = useOpenAi
-      ? tl.getInput("openaiApiKey")
-      : tl.getInput("api_key");
+    // Inspect files modified in this PR
+    log.info("Inspecting changed files in PR...");
+    const changedFiles = await listChangedFiles(config.targetBranch);
 
-    const aoiEndpoint = tl.getInput("aoi_endpoint");
-
-    if (useOpenAi) {
-      if (apiKey === undefined) {
-        tl.setResult(tl.TaskResult.Failed, "No API key provided!", true);
-        return;
-      }
-
-      const openAiConfiguration = new Configuration({
-        apiKey: apiKey,
-      });
-
-      openai = new OpenAIApi(openAiConfiguration);
-    }
-
-    const httpsAgent = new https.Agent({
-      rejectUnauthorized: !supportSelfSignedCertificate,
-    });
-
-    let targetBranch = getTargetBranchName();
-
-    if (!targetBranch) {
-      tl.setResult(tl.TaskResult.Failed, "No target branch found!", true);
+    if (changedFiles.length === 0) {
+      log.info("No changed files found in the Pull Request to review.");
+      tl.setResult(tl.TaskResult.Skipped, "No changed files to review.");
       return;
     }
 
-    const filesNames = await getChangedFiles(targetBranch);
-
-    if (filesNames.length === 0) {
-      tl.setResult(tl.TaskResult.Skipped, "No files to review.", true);
-      return;
+    log.info(`Identified ${changedFiles.length} changed file(s):`);
+    for (const f of changedFiles) {
+      log.info(`  • [${f.status.toUpperCase()}] ${f.path} (+${f.additions}, -${f.deletions})`);
     }
 
-    await deleteExistingComments(httpsAgent);
+    // Initialize AI provider session
+    const session = createAIClient(config);
 
-    for (const fileName of filesNames) {
-      await reviewFile(
-        targetBranch,
-        fileName,
-        httpsAgent,
-        apiKey,
-        openai,
-        aoiEndpoint
+    // Initialize harness comment store
+    const commentStore = new CommentStore();
+
+    // Run the autonomous agent loop
+    await runAgentLoop(session, config, changedFiles, commentStore);
+
+    // Azure DevOps API Client
+    const adoClient = new AzureDevOpsClient(config);
+
+    // Delete existing comments from previous runs
+    await adoClient.deleteExistingComments();
+
+    // Publish all review comments (PR summary, file comments, line comments)
+    await adoClient.publishReview(commentStore);
+
+    // Evaluate result status
+    const totalComments = commentStore.getAllComments().length;
+    log.info(`Review completed. Published PR summary and ${totalComments} comment(s).`);
+
+    if (config.failOnIssues && commentStore.hasCriticalIssues()) {
+      tl.setResult(
+        tl.TaskResult.Failed,
+        "Pull Request review identified critical defects or issues."
+      );
+    } else {
+      tl.setResult(
+        tl.TaskResult.Succeeded,
+        "Pull Request successfully reviewed by AI Agent."
       );
     }
-
-    log.info("Pull Request reviewed.");
-    tl.setResult(tl.TaskResult.Succeeded, "Pull Request reviewed.", true);
   } catch (err: any) {
-    console.error(err.message);
+    log.error(`Task execution failed: ${err.message}`);
+    if (err.stack) {
+      log.verbose(err.stack);
+    }
     tl.setResult(tl.TaskResult.Failed, err.message, true);
   }
 }

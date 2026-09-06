@@ -2,34 +2,49 @@
   "$schema": "./task.schema.json",
   "id": "b1caa630-caa6-1eed-b7fc-d1f44a1fe2d2",
   "name": "OpenAIPullRequestReview",
-  "friendlyName": "Review PullRequest by OpenAI API",
-  "description": "This task uses OpenAI-compatible API to review a pull request. This is a fork of the original by larhrouch mustapha",
+  "friendlyName": "Review PullRequest by AI Agent",
+  "description": "Autonomous AI agent to review Pull Requests using OpenAI, Azure OpenAI, Ollama, or custom OpenAI-compatible API.",
   "author": "Dekiru Solutions",
   "helpMarkDown": "[More Information](https://github.com/dekirusolutions/azure-pipeline-pr-review)",
   "category": "Utility",
   "visibility": ["Build"],
   "demands": [],
   "version": {
-    "Major": 0,
-    "Minor": 12,
-    "Patch": 18
+    "Major": 1,
+    "Minor": 0,
+    "Patch": 0
   },
   "minimumAgentVersion": "1.95.0",
-  "instanceNameFormat": "AIPullRequestReview $(message)",
+  "instanceNameFormat": "AI Agent PullRequest Review",
   "groups": [
     {
       "name": "openai",
-      "displayName": "OpenAI settings",
+      "displayName": "OpenAI Settings",
       "visibleRule": "provider = OpenAI"
     },
     {
+      "name": "azureopenai",
+      "displayName": "Azure OpenAI Settings",
+      "visibleRule": "provider = AzureOpenAI"
+    },
+    {
+      "name": "ollama",
+      "displayName": "Ollama Settings",
+      "visibleRule": "provider = Ollama"
+    },
+    {
       "name": "customai",
-      "displayName": "Custom AI settings",
+      "displayName": "Custom OpenAI-Compatible Settings",
       "visibleRule": "provider = Custom"
     },
     {
-      "name": "git",
-      "displayName": "Git settings",
+      "name": "agent",
+      "displayName": "Agent & Review Settings",
+      "isExpanded": true
+    },
+    {
+      "name": "advanced",
+      "displayName": "Advanced Settings",
       "isExpanded": false
     }
   ],
@@ -37,145 +52,234 @@
     {
       "name": "provider",
       "type": "pickList",
-      "label": "Provider",
+      "label": "AI Provider",
       "defaultValue": "OpenAI",
       "required": true,
-      "helpMarkDown": "The provider to use for the AI model.",
+      "helpMarkDown": "The AI provider backend to use.",
       "options": {
         "OpenAI": "OpenAI",
-        "Custom": "Custom"
+        "AzureOpenAI": "Azure OpenAI",
+        "Ollama": "Ollama",
+        "Custom": "Custom (OpenAI-compatible)"
       }
     },
     {
       "name": "openaiApiKey",
       "type": "string",
-      "label": "OpenAI API key",
+      "label": "OpenAI API Key",
       "defaultValue": "",
       "required": false,
       "helpMarkDown": "API key for OpenAI",
+      "visibleRule": "provider = OpenAI",
       "groupName": "openai"
     },
     {
       "name": "openaiModel",
-      "type": "pickList",
-      "label": "OpenAI model",
+      "type": "string",
+      "label": "OpenAI Model",
+      "defaultValue": "gpt-4o-mini",
       "required": false,
-      "options": {
-        "": "",
-        "gpt-4": "GPT 4",
-        "gpt-3.5-turbo": "GPT 3.5 Turbo",
-        "gpt-3.5-turbo-16k": "GPT 3.5 Turbo 16k"
-      },
-      "helpMarkDown": "The OpenAI model to use. not used if you use Azure OpenAI. if no model is selected, the GPT 3.5 Turbo model is used."
+      "helpMarkDown": "The OpenAI model to use (e.g. gpt-4o, gpt-4o-mini, o3-mini).",
+      "visibleRule": "provider = OpenAI",
+      "groupName": "openai"
     },
     {
-      "name": "api_header",
+      "name": "openaiBaseUrl",
       "type": "string",
-      "label": "API key header",
+      "label": "Custom Base URL (optional)",
       "defaultValue": "",
       "required": false,
-      "helpMarkDown": "Header for the API key",
+      "helpMarkDown": "Optional custom API base URL for OpenAI proxies.",
+      "visibleRule": "provider = OpenAI",
+      "groupName": "openai"
+    },
+    {
+      "name": "azureEndpoint",
+      "type": "string",
+      "label": "Azure OpenAI Endpoint",
+      "defaultValue": "",
+      "required": false,
+      "helpMarkDown": "The Azure OpenAI resource endpoint, e.g. https://my-resource.openai.azure.com",
+      "visibleRule": "provider = AzureOpenAI",
+      "groupName": "azureopenai"
+    },
+    {
+      "name": "azureApiKey",
+      "type": "string",
+      "label": "Azure OpenAI API Key",
+      "defaultValue": "",
+      "required": false,
+      "helpMarkDown": "API key for Azure OpenAI resource",
+      "visibleRule": "provider = AzureOpenAI",
+      "groupName": "azureopenai"
+    },
+    {
+      "name": "azureDeploymentName",
+      "type": "string",
+      "label": "Azure Deployment Name",
+      "defaultValue": "",
+      "required": false,
+      "helpMarkDown": "The deployment name of your model in Azure OpenAI Studio.",
+      "visibleRule": "provider = AzureOpenAI",
+      "groupName": "azureopenai"
+    },
+    {
+      "name": "azureApiVersion",
+      "type": "string",
+      "label": "Azure API Version",
+      "defaultValue": "2024-08-01-preview",
+      "required": false,
+      "helpMarkDown": "The API version for Azure OpenAI service.",
+      "visibleRule": "provider = AzureOpenAI",
+      "groupName": "azureopenai"
+    },
+    {
+      "name": "ollamaEndpoint",
+      "type": "string",
+      "label": "Ollama Endpoint URL",
+      "defaultValue": "http://localhost:11434",
+      "required": false,
+      "helpMarkDown": "The host URL of your Ollama server.",
+      "visibleRule": "provider = Ollama",
+      "groupName": "ollama"
+    },
+    {
+      "name": "ollamaModel",
+      "type": "string",
+      "label": "Ollama Model Name",
+      "defaultValue": "qwen2.5-coder:latest",
+      "required": false,
+      "helpMarkDown": "The model tag pulled in Ollama (e.g. qwen2.5-coder, llama3.1).",
+      "visibleRule": "provider = Ollama",
+      "groupName": "ollama"
+    },
+    {
+      "name": "ollamaApiKey",
+      "type": "string",
+      "label": "Ollama API Key (optional)",
+      "defaultValue": "",
+      "required": false,
+      "helpMarkDown": "Optional bearer token or API key if Ollama is behind an authentication proxy.",
+      "visibleRule": "provider = Ollama",
+      "groupName": "ollama"
+    },
+    {
+      "name": "aoi_endpoint",
+      "type": "string",
+      "label": "Custom API Endpoint",
+      "defaultValue": "",
+      "required": false,
+      "helpMarkDown": "Generic OpenAI-compatible endpoint URL.",
+      "visibleRule": "provider = Custom",
       "groupName": "customai"
     },
     {
       "name": "api_key",
       "type": "string",
-      "label": "API key",
+      "label": "Custom API Key",
       "defaultValue": "",
       "required": false,
-      "helpMarkDown": "API key for custom AI provider",
+      "helpMarkDown": "API key for custom provider.",
+      "visibleRule": "provider = Custom",
+      "groupName": "customai"
+    },
+    {
+      "name": "api_header",
+      "type": "string",
+      "label": "API Key Header",
+      "defaultValue": "Authorization",
+      "required": false,
+      "helpMarkDown": "Header name for the API key (e.g. Authorization or api-key).",
+      "visibleRule": "provider = Custom",
       "groupName": "customai"
     },
     {
       "name": "model",
       "type": "string",
-      "label": "AI model",
-      "required": true,
-      "helpMarkDown": "The model to use.",
-      "groupName": "customai"
-    },
-    {
-      "name": "aoi_endpoint",
-      "type": "string",
-      "label": "OpenAI-compatible endpoint",
+      "label": "Model Name",
       "defaultValue": "",
       "required": false,
-      "helpMarkDown": "OpenAI-compatible endpoint. If not provided, the default endpoint will be used.",
+      "helpMarkDown": "The model name to request for custom endpoints.",
       "visibleRule": "provider = Custom",
       "groupName": "customai"
-    },
-    {
-      "name": "stream_data",
-      "type": "boolean",
-      "label": "Stream data",
-      "defaultValue": "false",
-      "required": false,
-      "helpMarkDown": "Select this option to use streaming response",
-      "visibleRule": "provider = Custom",
-      "groupName": "customai"
-    },
-    {
-      "name": "timeout",
-      "type": "int",
-      "label": "Timeout (seconds)",
-      "defaultValue": "600",
-      "required": false,
-      "helpMarkDown": "The timeout for the AI model.",
-      "visibleRule": "provider = Custom",
-      "groupName": "customai"
-    },
-    {
-      "name": "support_self_signed_certificate",
-      "type": "boolean",
-      "label": "Support self-signed certificate",
-      "defaultValue": "false",
-      "required": false,
-      "helpMarkDown": "Select this option to support self-signed certificate."
     },
     {
       "name": "instructions",
       "type": "multiLine",
-      "label": "Message",
-      "required": true,
-      "helpMarkDown": "The message to send to the AI model.",
-      "defaultValue": "Act as a code reviewer of a Pull Request, providing feedback on possible bugs and other code issues.\nYou are provided with the Pull Request changes in a patch format.\nEach patch entry has the commit message in the Subject line followed by the code changes (diffs) in a unidiff format.\n\nAs a code reviewer, your task is:\n- Review only added, edited or deleted lines.\n- If there are no bugs and the changes are correct, write only 'No feedback.'\n- If there are bugs or incorrect code changes, don't write 'No feedback.'"
-    },
-    {
-      "name": "function_context",
-      "type": "boolean",
-      "label": "Use whole functions as context (--function-context flag)",
-      "defaultValue": false,
+      "label": "Review Guidelines / Instructions",
       "required": false,
-      "helpMarkDown": "Select this option to use whole functions as context. Disables the context_size option.",
-      "groupName": "git"
+      "helpMarkDown": "Custom review guidelines, coding standards, or domain-specific instructions for the agent.",
+      "defaultValue": "Act as an expert code reviewer of a Pull Request. Review code changes thoroughly for logic bugs, security vulnerabilities, edge cases, error handling, and performance regressions. Deprioritize trivial formatting nitpicks. Provide actionable and constructive recommendations.",
+      "groupName": "agent"
     },
     {
-      "name": "context_size",
+      "name": "max_iterations",
       "type": "int",
-      "label": "Context size (diff)",
-      "defaultValue": "3",
-      "required": true,
-      "helpMarkDown": "The size of the diff context to provide to the AI model.",
-      "groupName": "git"
+      "label": "Maximum Agent Turns",
+      "defaultValue": "25",
+      "required": false,
+      "helpMarkDown": "Maximum number of tool call iterations before finalizing review.",
+      "groupName": "agent"
+    },
+    {
+      "name": "max_file_read_lines",
+      "type": "int",
+      "label": "Max Lines per File Read",
+      "defaultValue": "500",
+      "required": false,
+      "helpMarkDown": "Safety ceiling for lines returned by read_file in a single tool call.",
+      "groupName": "agent"
+    },
+    {
+      "name": "fail_on_issues",
+      "type": "boolean",
+      "label": "Fail Pipeline on Critical Issues",
+      "defaultValue": "false",
+      "required": false,
+      "helpMarkDown": "If true, marks the pipeline task as Failed when critical issues or bugs are discovered.",
+      "groupName": "agent"
     },
     {
       "name": "ado_api_version",
       "type": "string",
-      "label": "API version (Azure DevOps)",
+      "label": "Azure DevOps API Version",
       "required": true,
-      "helpMarkDown": "The version of the Azure DevOps API to use.",
-      "defaultValue": "7.1"
+      "defaultValue": "7.1",
+      "helpMarkDown": "Azure DevOps REST API version.",
+      "groupName": "advanced"
+    },
+    {
+      "name": "timeout",
+      "type": "int",
+      "label": "API Request Timeout (seconds)",
+      "defaultValue": "600",
+      "required": false,
+      "helpMarkDown": "Timeout in seconds for AI provider requests.",
+      "groupName": "advanced"
+    },
+    {
+      "name": "support_self_signed_certificate",
+      "type": "boolean",
+      "label": "Allow Self-Signed Certificates",
+      "defaultValue": "false",
+      "required": false,
+      "helpMarkDown": "Enable this to allow self-signed certificates for custom or internal endpoints.",
+      "groupName": "advanced"
     },
     {
       "name": "debug_log",
       "type": "boolean",
-      "label": "Verbose logging",
+      "label": "Verbose Logging",
       "defaultValue": "false",
       "required": false,
-      "helpMarkDown": "Select this option to enable verbose logging."
+      "helpMarkDown": "Enable detailed verbose and debug logs.",
+      "groupName": "advanced"
     }
   ],
   "execution": {
+    "Node20": {
+      "target": "dist/index.js"
+    },
     "Node16": {
       "target": "dist/index.js"
     }

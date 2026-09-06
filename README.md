@@ -1,32 +1,40 @@
-# Use an LLM to review Pull Requests for Azure DevOps
+# AI Pull Request Reviewer for Azure DevOps
 
-A task for Azure DevOps build pipelines to add GPT / OpenAI-compatible endpoint as PR reviewer
+An intelligent, autonomous AI agent task for Azure DevOps build pipelines to perform deep, multi-level Pull Request code reviews.
 
-This is a fork of https://github.com/mlarhrouch/azure-pipeline-gpt-pr-review. We're doing some changes to make the extension more flexible, but there's more work to be done. The primary reason for the fork is that we wish to use it with our self-hosted ollama server, which the original extension does not support.
+Instead of naively inspecting unified git diffs in isolation, this extension equips an AI agent with an interactive inspection harness. The agent can:
+- List modified files, change types, and addition/deletion metrics.
+- Retrieve unified diffs for the entire PR or specific files.
+- Inspect complete or partial file contents with 1-indexed line numbers and pagination.
+- Check file metadata (file size, total line counts, binary file detection).
+- Explore repository directory layout and project context.
+- Trace git commit history and inspect file contents at specific revisions or base branches.
+- Add structured comments at three granular levels: **Pull Request level** (executive summary & verdict), **File level** (architectural or file-wide notes), and **Line level** (exact lines with bug descriptions and fixes).
+- Fall back gracefully to file comments if Azure DevOps rejects line coordinates.
+- Clean up previous review comments from earlier pipeline runs.
 
-## Installation
+---
 
-Installation can be done using [Visual Studio MarketPlace](https://marketplace.visualstudio.com/items?itemName=DekiruSolutionsAB.AIPullRequestReview).
+## Supported AI Providers
 
-_Note: This extension is currently not published to the marketplace._
+1. **Ollama**: Self-hosted local or remote LLMs (e.g., `qwen2.5-coder`, `llama3.1`, `deepseek-r1`).
+2. **Azure OpenAI**: Enterprise Azure OpenAI service instances.
+3. **OpenAI**: Direct OpenAI API models (e.g., `gpt-4o`, `gpt-4o-mini`, `o3-mini`).
+4. **Custom**: Any OpenAI-compatible tool-calling endpoint.
 
-## Usage
+---
 
-Add the tasks to your build definition.
+## Pipeline Setup
 
-## Setup
+### 1. Repository Permissions
+Ensure the Build Service has permission to contribute to pull requests:
+1. Navigate to **Project Settings** > **Repositories** > your repository.
+2. Under **Permissions**, select the **[Project] Build Service** account.
+3. Set **Contribute to pull requests** to **Allow**.
 
-### Give permission to the build service agent
+### 2. Access Token in Pipeline
 
-Before using this task, make sure that the build service has permissions to contribute to pull requests in your repository :
-
-![contribute_to_pr](https://github.com/dekirusolutions/azure-pipeline-pr-review/blob/main/images/contribute_to_pr.png?raw=true)
-
-### Allow Task to access the system token
-
-#### YAML pipelines
-
-Add a checkout section with persistCredentials set to true.
+In your YAML pipeline, enable `persistCredentials` on checkout:
 
 ```yaml
 steps:
@@ -34,28 +42,64 @@ steps:
     persistCredentials: true
 ```
 
-#### Classic editors
+---
 
-Enable the option "Allow scripts to access the OAuth token" in the "Agent job" properties :
+## Example Pipeline Configurations
 
-![allow_access_token](https://github.com/dekirusolutions/azure-pipeline-pr-review/blob/main/images/allow_access_token.png?raw=true)
+### Ollama (Self-Hosted)
+```yaml
+- task: OpenAIPullRequestReview@1
+  inputs:
+    provider: 'Ollama'
+    ollamaEndpoint: 'http://my-gpu-server:11434'
+    ollamaModel: 'qwen2.5-coder:latest'
+    max_iterations: 25
+    fail_on_issues: false
+```
 
-### Azure Open AI service
+### Azure OpenAI
+```yaml
+- task: OpenAIPullRequestReview@1
+  inputs:
+    provider: 'AzureOpenAI'
+    azureEndpoint: 'https://my-resource.openai.azure.com'
+    azureApiKey: $(AZURE_OPENAI_KEY)
+    azureDeploymentName: 'gpt-4o'
+    azureApiVersion: '2024-08-01-preview'
+    max_iterations: 25
+```
 
-If you choose to use the Azure Open AI service, you must fill in the endpoint and API key of Azure OpenAI. The format of the endpoint is as follows:
+### OpenAI
+```yaml
+- task: OpenAIPullRequestReview@1
+  inputs:
+    provider: 'OpenAI'
+    openaiApiKey: $(OPENAI_API_KEY)
+    openaiModel: 'gpt-4o-mini'
+    max_iterations: 25
+```
 
-`https://{XXXXXXXX}.openai.azure.com/openai/deployments/{MODEL_NAME}/chat/completions?api-version={API_VERSION}`
+---
 
-If you are instead using an OpenAI-compatible service (such as a self-hosted ollama API), you supply the endpoint and API key of that service.
+## Available Task Inputs
 
-### Models
+| Input | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `provider` | pickList | `OpenAI` | AI provider backend (`OpenAI`, `AzureOpenAI`, `Ollama`, `Custom`) |
+| `openaiApiKey` | string | `""` | API key for OpenAI |
+| `openaiModel` | string | `gpt-4o-mini` | Model name for OpenAI |
+| `azureEndpoint` | string | `""` | Resource endpoint URL for Azure OpenAI |
+| `azureApiKey` | string | `""` | API key for Azure OpenAI |
+| `azureDeploymentName`| string | `""` | Deployment name configured in Azure AI Studio |
+| `ollamaEndpoint` | string | `http://localhost:11434`| Host endpoint of your Ollama server |
+| `ollamaModel` | string | `qwen2.5-coder:latest` | Ollama model tag |
+| `max_iterations` | int | `25` | Maximum agent turns before concluding review |
+| `max_file_read_lines`| int | `500`| Safety ceiling for lines returned in a single `read_file` call |
+| `fail_on_issues` | boolean | `false` | If true, fails pipeline build if critical bugs are discovered |
+| `instructions` | multiLine | *(guidelines)* | Custom instructions, code guidelines, or focus areas |
+| `debug_log` | boolean | `false` | Enable verbose debugging logs in pipeline execution |
 
-You can specify which model to use, if not specified, the default is `gpt-3.5-turbo`.
-
-## Contributions
-
-Found and fixed a bug or improved on something? Contributions are welcome! Please target your pull request against the `main` branch or report an issue on [GitHub](https://github.com/dekirusolutions/azure-pipeline-pr-review/issues) so someone else can try and implement or fix it.
+---
 
 ## License
-
-[MIT](https://raw.githubusercontent.com/dekirusolutions/azure-pipeline-pr-review/main/LICENSE)
+[MIT](LICENSE)
