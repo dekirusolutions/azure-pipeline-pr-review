@@ -78,8 +78,9 @@ steps:
   - script: |
       cd GPTPullRequestReview
       npm ci
-      npm run build
-    displayName: "Install dependencies and compile TypeScript"
+      npm test
+    displayName: "Install dependencies, compile TypeScript, and run tests"
+
 
   - script: |
       mkdir -p $(Build.ArtifactStagingDirectory)/vsix

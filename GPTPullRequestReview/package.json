@@ -4,8 +4,11 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "build": "tsc -p ."
+    "build": "tsc -p .",
+    "test": "tsc -p . && node --test dist/__tests__/*.test.js",
+    "review:local": "tsc -p . && node dist/index.js"
   },
+
   "keywords": [],
   "author": "",
   "license": "ISC",
