@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "AIPullRequestReview",
   "name": "AI Pull Request Reviewer",
-  "version": "1.0.0",
+  "version": "0.0.29",
   "publisher": "DekiruSolutionsAB",
   "galleryFlags": [
     "Preview",
@@ -30,6 +30,10 @@
     "codeReview"
   ],
   "files": [
+    {
+      "path": "images",
+      "addressable": true
+    },
     {
       "path": "GPTPullRequestReview"
     }
