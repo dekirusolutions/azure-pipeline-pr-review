@@ -104,6 +104,12 @@ export async function runAgentLoop(
       break;
     }
 
+    if (choice.finish_reason === "length") {
+      log.warn(
+        `Turn ${iteration}: Model response hit maximum token limit (finish_reason='length'). Content may be truncated.`
+      );
+    }
+
     const assistantMsg = choice.message;
     messages.push(assistantMsg);
 
@@ -113,42 +119,88 @@ export async function runAgentLoop(
 
     // Handle tool invocations
     if (assistantMsg.tool_calls && assistantMsg.tool_calls.length > 0) {
-      for (const toolCall of assistantMsg.tool_calls) {
-        if (toolCall.type === "function") {
-          const toolName = toolCall.function.name;
-          const toolArgs = toolCall.function.arguments;
+      const readOnlyTools = new Set([
+        "search_in_files",
+        "list_changed_files",
+        "get_diff",
+        "read_file",
+        "get_file_metadata",
+        "list_directory",
+        "get_commit_log",
+        "get_file_at_commit",
+        "get_review_status",
+      ]);
 
-          log.info(`Executing tool: ${toolName}`);
-          const toolResult = await executeToolCall(toolName, toolArgs, {
-            targetBranch: config.targetBranch,
-            commentStore,
-            tracker,
-            maxFileReadLines: config.maxFileReadLines,
-          });
+      const toolContext = {
+        targetBranch: config.targetBranch,
+        commentStore,
+        tracker,
+        maxFileReadLines: config.maxFileReadLines,
+      };
 
-          messages.push({
-            role: "tool",
-            tool_call_id: toolCall.id,
-            content: toolResult,
-          });
+      const toolResults: { id: string; name: string; args: string; result: string }[] = [];
 
-          // If a file was marked reviewed or skipped, compact past tool outputs for this file
-          if (toolName === "mark_file_reviewed" || toolName === "skip_file_review") {
-            try {
-              const parsed = JSON.parse(toolArgs || "{}");
-              if (parsed.filePath) {
-                const pruned = compactToolHistory(messages, parsed.filePath, parsed.notes || parsed.reason);
-                if (pruned > 0) {
-                  log.info(`Compacted ${pruned} bulky context message(s) for '${parsed.filePath}'.`);
-                }
-              }
-            } catch {
-              // Ignore parse errors
+      const canRunParallel =
+        assistantMsg.tool_calls.length > 1 &&
+        assistantMsg.tool_calls.every(
+          (c) => c.type === "function" && readOnlyTools.has(c.function.name)
+        );
+
+      if (canRunParallel) {
+        log.info(`Executing ${assistantMsg.tool_calls.length} read-only tool calls concurrently...`);
+        const executed = await Promise.all(
+          assistantMsg.tool_calls.map(async (call) => {
+            if (call.type === "function") {
+              const toolName = call.function.name;
+              const toolArgs = call.function.arguments;
+              const result = await executeToolCall(toolName, toolArgs, toolContext);
+              return { id: call.id, name: toolName, args: toolArgs, result };
             }
+            return { id: call.id, name: "unknown", args: "{}", result: "Unsupported tool call type." };
+          })
+        );
+        toolResults.push(...executed);
+      } else {
+
+        for (const toolCall of assistantMsg.tool_calls) {
+          if (toolCall.type === "function") {
+            const toolName = toolCall.function.name;
+            const toolArgs = toolCall.function.arguments;
+            log.info(`Executing tool: ${toolName}`);
+            const result = await executeToolCall(toolName, toolArgs, toolContext);
+            toolResults.push({ id: toolCall.id, name: toolName, args: toolArgs, result });
+          }
+        }
+      }
+
+      for (const res of toolResults) {
+        messages.push({
+          role: "tool",
+          tool_call_id: res.id,
+          content: res.result,
+        });
+
+        // If a file was marked reviewed or skipped, compact past tool outputs for this file
+        if (res.name === "mark_file_reviewed" || res.name === "skip_file_review") {
+          try {
+            const parsed = JSON.parse(res.args || "{}");
+            if (parsed.filePath) {
+              const pruned = compactToolHistory(
+                messages,
+                parsed.filePath,
+                parsed.notes || parsed.reason
+              );
+              if (pruned > 0) {
+                log.info(`Compacted ${pruned} bulky context message(s) for '${parsed.filePath}'.`);
+              }
+            }
+          } catch {
+            // Ignore parse errors
           }
         }
       }
     }
+
 
     // Check if the agent called finish_review
     if (commentStore.isFinished()) {

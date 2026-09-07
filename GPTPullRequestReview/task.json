@@ -242,6 +242,24 @@
       "groupName": "agent"
     },
     {
+      "name": "file_ignore_patterns",
+      "type": "string",
+      "label": "File Ignore Patterns",
+      "defaultValue": "package-lock.json, pnpm-lock.yaml, yarn.lock, bun.lockb, *.min.js, *.min.css, *.designer.cs, *.g.cs, *.generated.*",
+      "required": false,
+      "helpMarkDown": "Comma-separated glob patterns of files to automatically skip from review (e.g. lockfiles, generated code).",
+      "groupName": "agent"
+    },
+    {
+      "name": "post_pr_status",
+      "type": "boolean",
+      "label": "Post PR Status Check",
+      "defaultValue": "true",
+      "required": false,
+      "helpMarkDown": "Post review status check to the Pull Request for branch policy gating.",
+      "groupName": "agent"
+    },
+    {
       "name": "ado_api_version",
       "type": "string",
       "label": "Azure DevOps API Version",
@@ -269,6 +287,15 @@
       "groupName": "advanced"
     },
     {
+      "name": "dry_run",
+      "type": "boolean",
+      "label": "Dry Run",
+      "defaultValue": "false",
+      "required": false,
+      "helpMarkDown": "If enabled, performs the AI review without posting comments or updating PR status in Azure DevOps.",
+      "groupName": "advanced"
+    },
+    {
       "name": "debug_log",
       "type": "boolean",
       "label": "Verbose Logging",
@@ -278,6 +305,7 @@
       "groupName": "advanced"
     }
   ],
+
   "execution": {
     "Node20_1": {
       "target": "dist/index.js"

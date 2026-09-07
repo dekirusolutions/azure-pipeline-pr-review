@@ -49,7 +49,11 @@ async function run() {
     const commentStore = new CommentStore();
 
     // Initialize persistent review progress tracker
-    const tracker = new ReviewProgressTracker(changedFiles, commentStore);
+    const tracker = new ReviewProgressTracker(
+      changedFiles,
+      commentStore,
+      config.fileIgnorePatterns
+    );
 
     // Run the autonomous agent loop
     await runAgentLoop(session, config, changedFiles, commentStore, tracker);
@@ -57,15 +61,40 @@ async function run() {
     // Azure DevOps API Client
     const adoClient = new AzureDevOpsClient(config);
 
-    // Delete existing comments from previous runs
-    await adoClient.deleteExistingComments();
+    if (config.dryRun) {
+      log.info("DRY RUN ENABLED: Skipping comment publishing and status updates to Azure DevOps.");
+      log.info(`Review Summary:\n${commentStore.getSummary() || "No summary provided."}`);
+      const comments = commentStore.getAllComments();
+      log.info(`Staged Comments (${comments.length}):`);
+      for (const c of comments) {
+        log.info(
+          `  • [${c.type.toUpperCase()}] ${c.filePath || ""}${
+            c.lineNumber ? `:${c.lineNumber}` : ""
+          } [${c.severity || "info"}]: ${c.content}`
+        );
+      }
+    } else {
+      // Delete existing comments from previous runs
+      await adoClient.deleteExistingComments();
 
-    // Publish all review comments (PR summary, file comments, line comments)
-    await adoClient.publishReview(commentStore);
+      // Publish all review comments (PR summary, file comments, line comments)
+      await adoClient.publishReview(commentStore);
+
+      // Post PR Status Check (Branch Policy Integration)
+      if (config.postPrStatus && config.pullRequestId) {
+        const hasCritical = commentStore.hasCriticalIssues();
+        const statusState = hasCritical ? "failed" : "succeeded";
+        const commentCount = commentStore.getAllComments().length;
+        const statusDesc = hasCritical
+          ? `AI Review: Critical issues found (${commentCount} comment(s))`
+          : `AI Review: Code verified (${commentCount} comment(s))`;
+        await adoClient.postStatus(statusState, statusDesc);
+      }
+    }
 
     // Evaluate result status
     const totalComments = commentStore.getAllComments().length;
-    log.info(`Review completed. Published PR summary and ${totalComments} comment(s).`);
+    log.info(`Review completed. Processed PR summary and ${totalComments} comment(s).`);
 
     if (config.failOnIssues && commentStore.hasCriticalIssues()) {
       tl.setResult(
@@ -78,6 +107,7 @@ async function run() {
         "Pull Request successfully reviewed by AI Agent."
       );
     }
+
   } catch (err: any) {
     log.error(`Task execution failed: ${err.message}`);
     if (err.stack) {

@@ -15,6 +15,7 @@ export interface FileMetadata {
 }
 
 export type CommentType = "pr" | "file" | "line";
+export type CommentSeverity = "critical" | "warning" | "suggestion" | "info";
 
 export interface StagedComment {
   id: string;
@@ -22,6 +23,8 @@ export interface StagedComment {
   filePath?: string;
   lineNumber?: number;
   side?: "right" | "left";
+  severity?: CommentSeverity;
   content: string;
   createdAt: Date;
 }
+

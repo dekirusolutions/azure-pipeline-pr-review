@@ -33,6 +33,7 @@ export interface TaskConfig {
   maxFileReadLines: number;
   failOnIssues: boolean;
   instructions: string;
+  fileIgnorePatterns: string[];
 
   // ADO context
   targetBranch: string;
@@ -44,12 +45,15 @@ export interface TaskConfig {
   teamProject?: string;
   accessToken?: string;
   adoApiVersion: string;
+  postPrStatus: boolean;
 
   // Network & runtime
   supportSelfSignedCert: boolean;
   timeoutMs: number;
   debugLog: boolean;
+  dryRun: boolean;
 }
+
 
 function getSecretInput(name: string, fallbackName?: string): string | undefined {
   const val = tl.getInput(name) || (fallbackName ? tl.getInput(fallbackName) : undefined);
@@ -114,6 +118,10 @@ export function loadConfig(): TaskConfig {
     maxFileReadLines,
     failOnIssues: tl.getBoolInput("fail_on_issues"),
     instructions: tl.getInput("instructions") || defaultInstructions,
+    fileIgnorePatterns: (tl.getInput("file_ignore_patterns") || "")
+      .split(/[,\n]/)
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0),
 
     // ADO context
     targetBranch,
@@ -125,10 +133,13 @@ export function loadConfig(): TaskConfig {
     teamProject: tl.getVariable("SYSTEM.TEAMPROJECT"),
     accessToken: tl.getVariable("SYSTEM.ACCESSTOKEN"),
     adoApiVersion: tl.getInput("ado_api_version") ?? "7.1",
+    postPrStatus: tl.getInput("post_pr_status") !== undefined ? tl.getBoolInput("post_pr_status") : true,
 
     // Network & runtime
     supportSelfSignedCert: tl.getBoolInput("support_self_signed_certificate"),
     timeoutMs: timeoutSeconds * 1000,
     debugLog: tl.getBoolInput("debug_log"),
+    dryRun: tl.getBoolInput("dry_run") || process.env.DRY_RUN === "true",
   };
 }
+

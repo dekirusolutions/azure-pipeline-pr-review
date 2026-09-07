@@ -11,13 +11,15 @@ function getWorkspaceRoot(): string {
 }
 
 function resolveSafePath(userPath: string): string {
-  const root = getWorkspaceRoot();
+  const root = path.resolve(getWorkspaceRoot());
   const resolved = path.resolve(root, userPath);
-  if (!resolved.startsWith(root)) {
+  const rel = path.relative(root, resolved);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
     throw new Error(`Access denied: path '${userPath}' is outside the workspace root.`);
   }
   return resolved;
 }
+
 
 export function isBinaryFile(fullPath: string): boolean {
   const ext = getFileExtension(fullPath).toLowerCase();

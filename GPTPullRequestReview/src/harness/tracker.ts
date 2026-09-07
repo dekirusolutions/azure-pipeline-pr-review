@@ -11,20 +11,88 @@ export interface FileProgress {
   reviewedAt?: Date;
 }
 
+export const DEFAULT_IGNORE_PATTERNS = [
+  "package-lock.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lockb",
+  "*.min.js",
+  "*.min.css",
+  "*.designer.cs",
+  "*.g.cs",
+  "*.generated.*",
+];
+
+export function matchesIgnorePattern(filePath: string, pattern: string): boolean {
+  const cleanPattern = pattern.trim().toLowerCase();
+  if (!cleanPattern) return false;
+  const cleanPath = filePath.toLowerCase().replace(/\\/g, "/");
+  const fileName = cleanPath.split("/").pop() || cleanPath;
+
+  if (cleanPath === cleanPattern || fileName === cleanPattern) {
+    return true;
+  }
+
+  const regexStr = cleanPattern
+    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*\*/g, ".*")
+    .replace(/\*/g, "[^/]*");
+  const regex = new RegExp(`(^|/)${regexStr}$`, "i");
+  const baseRegex = new RegExp(`^${regexStr}$`, "i");
+
+  return regex.test(cleanPath) || baseRegex.test(fileName);
+}
+
 export class ReviewProgressTracker {
   private files: Map<string, FileProgress> = new Map();
   private commentStore: CommentStore;
 
-  constructor(changedFiles: ChangedFile[], commentStore: CommentStore) {
+  constructor(
+    changedFiles: ChangedFile[],
+    commentStore: CommentStore,
+    customIgnorePatterns: string[] = []
+  ) {
     this.commentStore = commentStore;
+    const patterns = [
+      ...DEFAULT_IGNORE_PATTERNS,
+      ...customIgnorePatterns.map((p) => p.trim()).filter((p) => p.length > 0),
+    ];
+
     for (const f of changedFiles) {
       const cleanPath = f.path.replace(/^[\\/]+/, "");
+      
+      // Auto-skip binary files
+      if (f.binary) {
+        log.info(`Auto-skipped binary file '${cleanPath}' from in-depth review.`);
+        this.files.set(cleanPath, {
+          path: cleanPath,
+          status: "skipped",
+          notes: "Auto-skipped: binary file",
+          reviewedAt: new Date(),
+        });
+        continue;
+      }
+
+      // Check against ignore patterns
+      const matchedPattern = patterns.find((pat) => matchesIgnorePattern(cleanPath, pat));
+      if (matchedPattern) {
+        log.info(`Auto-skipped '${cleanPath}' (matches ignore pattern '${matchedPattern}').`);
+        this.files.set(cleanPath, {
+          path: cleanPath,
+          status: "skipped",
+          notes: `Auto-skipped: matches ignore pattern '${matchedPattern}'`,
+          reviewedAt: new Date(),
+        });
+        continue;
+      }
+
       this.files.set(cleanPath, {
         path: cleanPath,
         status: "pending",
       });
     }
   }
+
 
   markReviewed(filePath: string, notes?: string): string {
     const cleanPath = filePath.replace(/^[\\/]+/, "");

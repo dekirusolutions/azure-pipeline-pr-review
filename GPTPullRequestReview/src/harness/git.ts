@@ -34,14 +34,28 @@ export async function initGit(): Promise<void> {
   }
 }
 
+export async function getDiffRef(targetBranch: string): Promise<string> {
+  try {
+    const mergeBase = await git.raw(["merge-base", targetBranch, "HEAD"]);
+    if (mergeBase.trim().length > 0) {
+      return `${targetBranch}...HEAD`;
+    }
+  } catch {
+    // Fall back to direct target branch comparison if merge-base is unavailable
+  }
+  return targetBranch;
+}
+
 export async function listChangedFiles(targetBranch: string): Promise<ChangedFile[]> {
   await initGit();
+  const diffRef = await getDiffRef(targetBranch);
+  log.verbose(`Using diff ref '${diffRef}' to list changed files.`);
 
   // Get detailed diff summary with insertions and deletions
-  const summary = await git.diffSummary([targetBranch]);
+  const summary = await git.diffSummary([diffRef]);
 
   // Also get name-status to distinguish Added, Modified, Deleted, Renamed
-  const rawStatus = await git.diff([targetBranch, "--name-status"]);
+  const rawStatus = await git.diff([diffRef, "--name-status"]);
   const statusMap = new Map<string, "added" | "modified" | "deleted" | "renamed">();
 
   for (const line of rawStatus.split("\n")) {
@@ -79,7 +93,8 @@ export async function listChangedFiles(targetBranch: string): Promise<ChangedFil
 
 export async function getDiff(targetBranch: string, filePath?: string): Promise<string> {
   await initGit();
-  const args = [targetBranch];
+  const diffRef = await getDiffRef(targetBranch);
+  const args = [diffRef];
   if (filePath) {
     args.push("--", filePath);
   }
@@ -94,6 +109,38 @@ export async function getDiff(targetBranch: string, filePath?: string): Promise<
 
   return diff.length > 0 ? diff : "No diff found for the specified target.";
 }
+
+export async function searchInFiles(
+  query: string,
+  filePattern?: string,
+  maxResults: number = 30
+): Promise<string> {
+  await initGit();
+  const args = ["grep", "-I", "-n", "-i", "-E", query];
+  if (filePattern) {
+    args.push("--", filePattern);
+  }
+  try {
+    const raw = await git.raw(args);
+    const lines = raw.trim().split(/\r?\n/).filter((l) => l.length > 0);
+    if (lines.length === 0) {
+      return `No matches found for query: '${query}'.`;
+    }
+    const truncated = lines.slice(0, maxResults);
+    let result = truncated.join("\n");
+    if (lines.length > maxResults) {
+      result += `\n\n[Search truncated: showing first ${maxResults} of ${lines.length} matches.]`;
+    }
+    return result;
+  } catch (err: any) {
+    // git grep returns exit code 1 if no matches found
+    if (err.message && err.message.includes("exit code 1")) {
+      return `No matches found for query: '${query}'.`;
+    }
+    return `Error executing search for '${query}': ${err.message}`;
+  }
+}
+
 
 export async function getCommitLog(
   targetBranch: string,

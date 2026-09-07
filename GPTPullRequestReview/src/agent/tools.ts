@@ -1,5 +1,5 @@
 import OpenAI from "openai";
-import { listChangedFiles, getDiff, getCommitLog, getFileAtCommit } from "../harness/git";
+import { listChangedFiles, getDiff, getCommitLog, getFileAtCommit, searchInFiles } from "../harness/git";
 import { readFileLines, getFileMetadata, listDirectory } from "../harness/fs";
 import { CommentStore } from "../harness/comments";
 import { ReviewProgressTracker } from "../harness/tracker";
@@ -9,7 +9,34 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
   {
     type: "function",
     function: {
+      name: "search_in_files",
+      description:
+        "Search repository code for regex or text patterns (git grep) to find function usages, callers, or symbol definitions across the codebase.",
+      parameters: {
+        type: "object",
+        properties: {
+          query: {
+            type: "string",
+            description: "Search string or regular expression.",
+          },
+          filePattern: {
+            type: "string",
+            description: "Optional file glob filter (e.g. '*.ts', '*.cs', 'src/**').",
+          },
+          maxResults: {
+            type: "integer",
+            description: "Maximum number of matching lines to return (default: 30).",
+          },
+        },
+        required: ["query"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "list_changed_files",
+
       description:
         "List all files modified, added, deleted, or renamed in this Pull Request, including addition/deletion stats and binary flags.",
       parameters: {
@@ -211,6 +238,12 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
             type: "string",
             description: "The markdown review comment content.",
           },
+          severity: {
+            type: "string",
+            enum: ["critical", "warning", "suggestion", "info"],
+            description:
+              "Severity level ('critical' for blocker/security/crashes, 'warning' for risks/bugs, 'suggestion' for best practices, 'info' for notes).",
+          },
         },
         required: ["content"],
       },
@@ -232,6 +265,12 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
           content: {
             type: "string",
             description: "The markdown review comment content.",
+          },
+          severity: {
+            type: "string",
+            enum: ["critical", "warning", "suggestion", "info"],
+            description:
+              "Severity level ('critical' for blocker/security, 'warning' for bugs, 'suggestion' for tips, 'info' for notes).",
           },
         },
         required: ["filePath", "content"],
@@ -265,6 +304,12 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
             description:
               "'right' for added/modified code (default), or 'left' for deleted code in base version.",
           },
+          severity: {
+            type: "string",
+            enum: ["critical", "warning", "suggestion", "info"],
+            description:
+              "Severity level ('critical' for security/crash/bug, 'warning' for risk, 'suggestion' for tip, 'info' for note).",
+          },
         },
         required: ["filePath", "lineNumber", "content"],
       },
@@ -283,6 +328,17 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
             type: "string",
             description:
               "Comprehensive summary of the Pull Request review, overall verdict, risk assessment, and key findings.",
+          },
+          verdict: {
+            type: "string",
+            enum: ["approve", "needs_work", "reject"],
+            description:
+              "Overall verdict: 'approve' (clean code), 'needs_work' (warnings or improvements needed), 'reject' (critical defects or security flaws found).",
+          },
+          hasCriticalIssues: {
+            type: "boolean",
+            description:
+              "Set to true if any critical bugs, security vulnerabilities, or blocking defects were discovered.",
           },
           force: {
             type: "boolean",
@@ -319,6 +375,14 @@ export async function executeToolCall(
 
   try {
     switch (name) {
+      case "search_in_files": {
+        return await searchInFiles(
+          parsedArgs.query,
+          parsedArgs.filePattern,
+          parsedArgs.maxResults ?? 30
+        );
+      }
+
       case "list_changed_files": {
         const files = await listChangedFiles(context.targetBranch);
         return JSON.stringify(files, null, 2);
@@ -371,11 +435,15 @@ export async function executeToolCall(
       }
 
       case "add_pr_comment": {
-        return context.commentStore.addPrComment(parsedArgs.content);
+        return context.commentStore.addPrComment(parsedArgs.content, parsedArgs.severity);
       }
 
       case "add_file_comment": {
-        return context.commentStore.addFileComment(parsedArgs.filePath, parsedArgs.content);
+        return context.commentStore.addFileComment(
+          parsedArgs.filePath,
+          parsedArgs.content,
+          parsedArgs.severity
+        );
       }
 
       case "add_line_comment": {
@@ -383,7 +451,8 @@ export async function executeToolCall(
           parsedArgs.filePath,
           parsedArgs.lineNumber,
           parsedArgs.content,
-          parsedArgs.side ?? "right"
+          parsedArgs.side ?? "right",
+          parsedArgs.severity
         );
       }
 
@@ -394,13 +463,18 @@ export async function executeToolCall(
           return `Cannot finalize review: ${pendingFiles.length} changed file(s) have not been reviewed yet: [${pendingList}]. Please review or skip them using 'mark_file_reviewed' or 'skip_file_review'. If you intentionally wish to stop now, call 'finish_review' with force: true.`;
         }
 
-        context.commentStore.markFinished(parsedArgs.summary);
+        context.commentStore.markFinished(
+          parsedArgs.summary,
+          parsedArgs.verdict,
+          parsedArgs.hasCriticalIssues
+        );
         return "Review successfully completed and summary recorded.";
       }
 
       default:
         return `Unknown tool name: '${name}'. Please choose from available tools.`;
     }
+
   } catch (err: any) {
     log.warn(`Tool execution error in '${name}': ${err.message}`);
     return `Error executing tool '${name}': ${err.message}`;

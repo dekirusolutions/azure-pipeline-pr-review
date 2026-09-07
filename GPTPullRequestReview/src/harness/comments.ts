@@ -1,24 +1,29 @@
-import { StagedComment } from "./types";
+import { StagedComment, CommentSeverity } from "./types";
 import log from "../log";
+
+export type ReviewVerdict = "approve" | "needs_work" | "reject";
 
 export class CommentStore {
   private comments: StagedComment[] = [];
   private summary?: string;
   private finished = false;
+  private verdict?: ReviewVerdict;
+  private explicitCriticalIssues?: boolean;
 
-  addPrComment(content: string): string {
+  addPrComment(content: string, severity?: CommentSeverity): string {
     const id = `pr-${this.comments.length + 1}`;
     this.comments.push({
       id,
       type: "pr",
       content: content.trim(),
+      severity,
       createdAt: new Date(),
     });
-    log.info(`Staged PR-level comment (${id})`);
+    log.info(`Staged PR-level comment (${id})${severity ? ` [${severity}]` : ""}`);
     return `Successfully staged PR-level comment (${id}).`;
   }
 
-  addFileComment(filePath: string, content: string): string {
+  addFileComment(filePath: string, content: string, severity?: CommentSeverity): string {
     const cleanPath = filePath.replace(/^[\\/]+/, "");
     const id = `file-${cleanPath}-${this.comments.length + 1}`;
     this.comments.push({
@@ -26,9 +31,10 @@ export class CommentStore {
       type: "file",
       filePath: cleanPath,
       content: content.trim(),
+      severity,
       createdAt: new Date(),
     });
-    log.info(`Staged file comment for '${cleanPath}' (${id})`);
+    log.info(`Staged file comment for '${cleanPath}' (${id})${severity ? ` [${severity}]` : ""}`);
     return `Successfully staged file-level comment on '${cleanPath}'.`;
   }
 
@@ -36,7 +42,8 @@ export class CommentStore {
     filePath: string,
     lineNumber: number,
     content: string,
-    side: "right" | "left" = "right"
+    side: "right" | "left" = "right",
+    severity?: CommentSeverity
   ): string {
     const cleanPath = filePath.replace(/^[\\/]+/, "");
     const id = `line-${cleanPath}-${lineNumber}-${this.comments.length + 1}`;
@@ -46,10 +53,11 @@ export class CommentStore {
       filePath: cleanPath,
       lineNumber,
       side,
+      severity,
       content: content.trim(),
       createdAt: new Date(),
     });
-    log.info(`Staged line comment on '${cleanPath}:${lineNumber}' (${id})`);
+    log.info(`Staged line comment on '${cleanPath}:${lineNumber}' (${id})${severity ? ` [${severity}]` : ""}`);
     return `Successfully staged line comment on '${cleanPath}' at line ${lineNumber}.`;
   }
 
@@ -61,10 +69,28 @@ export class CommentStore {
     return this.summary;
   }
 
-  markFinished(summary?: string): void {
+  setVerdict(verdict: ReviewVerdict): void {
+    this.verdict = verdict;
+  }
+
+  getVerdict(): ReviewVerdict | undefined {
+    return this.verdict;
+  }
+
+  markFinished(
+    summary?: string,
+    verdict?: ReviewVerdict,
+    hasCriticalIssues?: boolean
+  ): void {
     this.finished = true;
     if (summary) {
       this.summary = summary.trim();
+    }
+    if (verdict) {
+      this.verdict = verdict;
+    }
+    if (hasCriticalIssues !== undefined) {
+      this.explicitCriticalIssues = hasCriticalIssues;
     }
   }
 
@@ -89,10 +115,47 @@ export class CommentStore {
   }
 
   hasCriticalIssues(): boolean {
-    const criticalPattern = /\b(critical|vulnerability|security risk|severe bug|fatal|crashes|memory leak|sql injection|xss|rce)\b/i;
-    if (this.summary && criticalPattern.test(this.summary)) {
+    if (this.explicitCriticalIssues !== undefined) {
+      return this.explicitCriticalIssues;
+    }
+
+    if (this.verdict === "reject" || this.verdict === "needs_work") {
       return true;
     }
-    return this.comments.some((c) => criticalPattern.test(c.content));
+    if (this.verdict === "approve") {
+      return false;
+    }
+
+    // Check structured comment severities
+    const hasCriticalComment = this.comments.some((c) => c.severity === "critical");
+    if (hasCriticalComment) {
+      return true;
+    }
+
+    // If structured severities were provided on comments and none are critical, respect that
+    const hasStructuredSeverities = this.comments.some((c) => c.severity !== undefined);
+    if (hasStructuredSeverities) {
+      return false;
+    }
+
+    // Conservative fallback regex when no structured severity was provided.
+    // Avoid false positives from negations like "no critical issues", "zero vulnerabilities".
+    const textToCheck = `${this.summary || ""} ${this.comments.map((c) => c.content).join(" ")}`;
+
+    const isCleanClaim =
+      /\b(no|zero|without any|0)\s+(critical|severe|blocking)\s+(issues|bugs|vulnerabilities|defects)\b/i.test(
+        textToCheck
+      );
+    if (
+      isCleanClaim &&
+      !/\b(found|discovered|identified|uncovered|detected)\s+(critical|severe)\b/i.test(textToCheck)
+    ) {
+      return false;
+    }
+
+    const criticalPattern =
+      /\b(critical defect|critical bug|critical vulnerability|security vulnerability|severe bug|fatal crash|sql injection|remote code execution|rce)\b/i;
+    return criticalPattern.test(textToCheck);
   }
 }
+
