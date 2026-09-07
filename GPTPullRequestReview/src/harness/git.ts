@@ -12,6 +12,9 @@ function getBaseDir(): string {
 const gitOptions: Partial<SimpleGitOptions> = {
   baseDir: getBaseDir(),
   binary: "git",
+  unsafe: {
+    allowUnsafePager: true,
+  },
 };
 
 export const git: SimpleGit = simpleGit(gitOptions);
@@ -21,7 +24,7 @@ let isInitialized = false;
 export async function initGit(): Promise<void> {
   if (isInitialized) return;
   try {
-    await git.addConfig("core.pager", "cat");
+    process.env.GIT_PAGER = "cat";
     await git.addConfig("core.quotepath", "false");
     log.info("Fetching target git branches...");
     await git.fetch();
