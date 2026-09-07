@@ -51,6 +51,14 @@ export interface TaskConfig {
   debugLog: boolean;
 }
 
+function getSecretInput(name: string, fallbackName?: string): string | undefined {
+  const val = tl.getInput(name) || (fallbackName ? tl.getInput(fallbackName) : undefined);
+  if (val) {
+    tl.setSecret(val);
+  }
+  return val || undefined;
+}
+
 export function loadConfig(): TaskConfig {
   const providerInput = tl.getInput("provider") ?? "OpenAI";
   let provider: AIProvider = "OpenAI";
@@ -80,24 +88,24 @@ export function loadConfig(): TaskConfig {
     provider,
     
     // OpenAI config
-    openaiApiKey: tl.getInput("openaiApiKey") || tl.getInput("api_key"),
+    openaiApiKey: getSecretInput("openaiApiKey", "api_key"),
     openaiModel: tl.getInput("openaiModel") || tl.getInput("model") || "gpt-4o-mini",
     openaiBaseUrl: tl.getInput("openaiBaseUrl") || undefined,
 
     // Azure OpenAI config
     azureEndpoint: tl.getInput("azureEndpoint") || tl.getInput("aoi_endpoint"),
-    azureApiKey: tl.getInput("azureApiKey") || tl.getInput("api_key"),
+    azureApiKey: getSecretInput("azureApiKey", "api_key"),
     azureDeploymentName: tl.getInput("azureDeploymentName") || tl.getInput("model") || tl.getInput("openaiModel"),
     azureApiVersion: tl.getInput("azureApiVersion") ?? "2024-08-01-preview",
 
     // Ollama config
     ollamaEndpoint: tl.getInput("ollamaEndpoint") || "http://localhost:11434",
     ollamaModel: tl.getInput("ollamaModel") || tl.getInput("model") || "qwen2.5-coder:latest",
-    ollamaApiKey: tl.getInput("ollamaApiKey") || undefined,
+    ollamaApiKey: getSecretInput("ollamaApiKey"),
 
     // Custom config
     customEndpoint: tl.getInput("aoi_endpoint"),
-    customApiKey: tl.getInput("api_key"),
+    customApiKey: getSecretInput("api_key"),
     customApiHeader: tl.getInput("api_header") || "Authorization",
     customModel: tl.getInput("model"),
 

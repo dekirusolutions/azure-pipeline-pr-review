@@ -1,3 +1,4 @@
+import "../polyfill";
 import OpenAI from "openai";
 import { AIClientSession } from "../provider";
 import { TaskConfig } from "../config";
@@ -92,7 +93,8 @@ export async function runAgentLoop(
         tool_choice: "auto",
       });
     } catch (err: any) {
-      log.error(`API Error during agent turn ${iteration}: ${err.message}`);
+      const details = err.error ? ` - Details: ${JSON.stringify(err.error)}` : "";
+      log.error(`API Error during agent turn ${iteration}: ${err.message}${details}`);
       throw err;
     }
 

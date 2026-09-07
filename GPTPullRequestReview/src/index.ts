@@ -1,3 +1,4 @@
+import "./polyfill";
 import * as tl from "azure-pipelines-task-lib/task";
 import { loadConfig } from "./config";
 import { createAIClient } from "./provider";

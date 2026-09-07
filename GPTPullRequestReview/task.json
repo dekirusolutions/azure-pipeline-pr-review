@@ -7,12 +7,14 @@
   "author": "Dekiru Solutions",
   "helpMarkDown": "[More Information](https://github.com/dekirusolutions/azure-pipeline-pr-review)",
   "category": "Utility",
-  "visibility": ["Build"],
+  "visibility": [
+    "Build"
+  ],
   "demands": [],
   "version": {
     "Major": 1,
     "Minor": 0,
-    "Patch": 0
+    "Patch": 3
   },
   "minimumAgentVersion": "1.95.0",
   "instanceNameFormat": "AI Agent PullRequest Review",
@@ -69,7 +71,7 @@
       "label": "OpenAI API Key",
       "defaultValue": "",
       "required": false,
-      "helpMarkDown": "API key for OpenAI",
+      "helpMarkDown": "API key for OpenAI. For security, store this in a secret pipeline variable and reference it here as $(OPENAI_API_KEY).",
       "visibleRule": "provider = OpenAI",
       "groupName": "openai"
     },
@@ -109,7 +111,7 @@
       "label": "Azure OpenAI API Key",
       "defaultValue": "",
       "required": false,
-      "helpMarkDown": "API key for Azure OpenAI resource",
+      "helpMarkDown": "API key for Azure OpenAI resource. For security, store this in a secret pipeline variable and reference it here as $(AZURE_OPENAI_API_KEY).",
       "visibleRule": "provider = AzureOpenAI",
       "groupName": "azureopenai"
     },
@@ -159,7 +161,7 @@
       "label": "Ollama API Key (optional)",
       "defaultValue": "",
       "required": false,
-      "helpMarkDown": "Optional bearer token or API key if Ollama is behind an authentication proxy.",
+      "helpMarkDown": "Optional bearer token or API key if Ollama is behind an authentication proxy. Can be referenced as a secret variable $(OLLAMA_API_KEY).",
       "visibleRule": "provider = Ollama",
       "groupName": "ollama"
     },
@@ -179,7 +181,7 @@
       "label": "Custom API Key",
       "defaultValue": "",
       "required": false,
-      "helpMarkDown": "API key for custom provider.",
+      "helpMarkDown": "API key for custom provider. For security, store this in a secret pipeline variable and reference it here as $(CUSTOM_API_KEY).",
       "visibleRule": "provider = Custom",
       "groupName": "customai"
     },
@@ -277,6 +279,9 @@
     }
   ],
   "execution": {
+    "Node20_1": {
+      "target": "dist/index.js"
+    },
     "Node20": {
       "target": "dist/index.js"
     },

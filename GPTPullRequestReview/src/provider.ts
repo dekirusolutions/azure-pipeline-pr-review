@@ -1,3 +1,4 @@
+import "./polyfill";
 import OpenAI, { AzureOpenAI } from "openai";
 import { TaskConfig } from "./config";
 import log from "./log";
@@ -54,7 +55,8 @@ export function createAIClient(config: TaskConfig): AIClientSession {
       log.info(
         `Configuring Ollama client for endpoint: ${config.ollamaEndpoint} with model: ${config.ollamaModel}`
       );
-      const rawEndpoint = config.ollamaEndpoint.replace(/\/+$/, "");
+      let rawEndpoint = config.ollamaEndpoint.trim().replace(/\/+$/, "");
+      rawEndpoint = rawEndpoint.replace(/\/api(\/chat|\/generate)?\/?$/, "");
       const baseURL = rawEndpoint.endsWith("/v1") ? rawEndpoint : `${rawEndpoint}/v1`;
       const client = new OpenAI({
         apiKey: config.ollamaApiKey || "ollama",
