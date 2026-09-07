@@ -8,20 +8,19 @@
     "test": "tsc -p . && node --test dist/__tests__/*.test.js",
     "review:local": "tsc -p . && node dist/index.js"
   },
-
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
     "azure-pipelines-task-lib": "^5.279.0",
     "binary-extensions": "^2.2.0",
-    "node-fetch": "^2.6.6",
+    "node-fetch": "^2.7.0",
     "openai": "^7.10.0",
     "simple-git": "^3.36.0"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",
-    "@types/node-fetch": "^2.6.4",
+    "@types/node-fetch": "^2.6.13",
     "@types/q": "^1.5.5",
     "typescript": "^5.4.5"
   }

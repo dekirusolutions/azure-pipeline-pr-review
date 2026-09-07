@@ -116,7 +116,7 @@ export async function searchInFiles(
   maxResults: number = 30
 ): Promise<string> {
   await initGit();
-  const args = ["grep", "-I", "-n", "-i", "-E", query];
+  const args = ["grep", "-I", "-n", "-i", "-E", "-e", query];
   if (filePattern) {
     args.push("--", filePattern);
   }
@@ -140,7 +140,6 @@ export async function searchInFiles(
     return `Error executing search for '${query}': ${err.message}`;
   }
 }
-
 
 export async function getCommitLog(
   targetBranch: string,
@@ -170,6 +169,9 @@ export async function getCommitLog(
 
 export async function getFileAtCommit(filePath: string, commitOrRef: string): Promise<string> {
   await initGit();
+  if (commitOrRef.startsWith("-")) {
+    return `Error: Invalid git ref name '${commitOrRef}'.`;
+  }
   try {
     const content = await git.show([`${commitOrRef}:${filePath}`]);
     const MAX_CONTENT_LENGTH = 30000;
@@ -181,3 +183,4 @@ export async function getFileAtCommit(filePath: string, commitOrRef: string): Pr
     return `Error reading file at ref '${commitOrRef}': ${err.message}`;
   }
 }
+
