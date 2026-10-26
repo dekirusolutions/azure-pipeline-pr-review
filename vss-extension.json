@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "id": "AIPullRequestReview",
   "name": "AI Pull Request Reviewer",
-  "version": "0.0.31",
+  "version": "0.0.32",
   "publisher": "DekiruSolutionsAB",
   "galleryFlags": [
     "Preview",

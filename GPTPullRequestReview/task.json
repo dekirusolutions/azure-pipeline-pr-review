@@ -14,7 +14,7 @@
   "version": {
     "Major": 1,
     "Minor": 0,
-    "Patch": 5
+    "Patch": 6
   },
   "minimumAgentVersion": "1.95.0",
   "instanceNameFormat": "AI Agent PullRequest Review",
@@ -248,6 +248,33 @@
       "defaultValue": "package-lock.json, pnpm-lock.yaml, yarn.lock, bun.lockb, *.min.js, *.min.css, *.designer.cs, *.g.cs, *.generated.*",
       "required": false,
       "helpMarkDown": "Comma-separated glob patterns of files to automatically skip from review (e.g. lockfiles, generated code).",
+      "groupName": "agent"
+    },
+    {
+      "name": "review_mode",
+      "type": "pickList",
+      "label": "Review Mode",
+      "defaultValue": "incremental",
+      "required": false,
+      "helpMarkDown": "In incremental mode, the agent only reviews files modified since the last reviewed commit on this PR. In full mode, all PR files are evaluated.",
+      "options": {
+        "incremental": "Incremental (review newly changed files only)",
+        "full": "Full (review all PR files)"
+      },
+      "groupName": "agent"
+    },
+    {
+      "name": "clean_comments_mode",
+      "type": "pickList",
+      "label": "Clean Comments Mode",
+      "defaultValue": "outdated",
+      "required": false,
+      "helpMarkDown": "Controls cleanup of previous AI comments: 'outdated' deletes comments on modified files while preserving discussions, 'all' removes all previous comments, 'none' keeps all previous comments.",
+      "options": {
+        "outdated": "Outdated (delete comments on modified files only)",
+        "all": "All (delete all previous AI comments)",
+        "none": "None (preserve all previous comments)"
+      },
       "groupName": "agent"
     },
     {

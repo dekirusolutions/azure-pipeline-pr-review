@@ -2,11 +2,17 @@ import "./polyfill";
 import * as tl from "azure-pipelines-task-lib/task";
 import { loadConfig } from "./config";
 import { createAIClient } from "./provider";
-import { listChangedFiles } from "./harness/git";
+import {
+  listChangedFiles,
+  listIncrementalChangedFiles,
+  getCurrentCommit,
+  isCommitReachable,
+} from "./harness/git";
 import { CommentStore } from "./harness/comments";
 import { ReviewProgressTracker } from "./harness/tracker";
 import { runAgentLoop } from "./agent/loop";
 import { AzureDevOpsClient } from "./ado/client";
+import { PreviousReviewState, ChangedFile } from "./harness/types";
 import log from "./log";
 
 async function run() {
@@ -26,20 +32,108 @@ async function run() {
     log.info(`Target Branch: ${config.targetBranch}`);
     log.info(`PR ID: ${config.pullRequestId || "unknown"}`);
     log.info(`Repository: ${config.repoName || "unknown"}`);
+    log.info(`Review Mode: ${config.reviewMode}`);
+    log.info(`Clean Comments Mode: ${config.cleanCommentsMode}`);
 
-    // Inspect files modified in this PR
+    const currentCommit = await getCurrentCommit();
+    log.info(`Current HEAD Commit: ${currentCommit}`);
+
+    // Inspect all files changed in this PR compared to target branch
     log.info("Inspecting changed files in PR...");
-    const changedFiles = await listChangedFiles(config.targetBranch);
+    const allPrFiles = await listChangedFiles(config.targetBranch);
 
-    if (changedFiles.length === 0) {
+    if (allPrFiles.length === 0) {
       log.info("No changed files found in the Pull Request to review.");
       tl.setResult(tl.TaskResult.Skipped, "No changed files to review.");
       return;
     }
 
-    log.info(`Identified ${changedFiles.length} changed file(s):`);
-    for (const f of changedFiles) {
+    log.info(`Identified ${allPrFiles.length} total changed file(s) in PR:`);
+    for (const f of allPrFiles) {
       log.info(`  • [${f.status.toUpperCase()}] ${f.path} (+${f.additions}, -${f.deletions})`);
+    }
+
+    const adoClient = new AzureDevOpsClient(config);
+
+    let previousState: PreviousReviewState | null = null;
+    let isIncremental = false;
+    let filesToReview: ChangedFile[] = allPrFiles;
+    let untouchedFilePaths: string[] = [];
+
+    if (config.reviewMode === "incremental" && config.pullRequestId) {
+      previousState = await adoClient.getPreviousReviewState();
+
+      if (previousState && previousState.lastCommit) {
+        const prevCommit = previousState.lastCommit.trim();
+        log.info(
+          `Detected previous review state at commit ${prevCommit} (reviewed at ${previousState.reviewedAt}).`
+        );
+
+        // Check if HEAD commit has changed since last review
+        if (prevCommit.toLowerCase() === currentCommit.toLowerCase()) {
+          log.info(
+            `PR HEAD commit (${currentCommit.substring(0, 8)}) is unchanged since previous AI review. Skipping redundant review.`
+          );
+          tl.setResult(
+            tl.TaskResult.Succeeded,
+            `PR commit ${currentCommit.substring(0, 8)} was already reviewed by AI Agent. No new changes detected.`
+          );
+          return;
+        }
+
+        const reachable = await isCommitReachable(prevCommit);
+        if (reachable) {
+          log.info(
+            `Previous commit ${prevCommit.substring(0, 8)} is reachable. Computing incremental diff...`
+          );
+          const incrementalFiles = await listIncrementalChangedFiles(prevCommit);
+
+          if (incrementalFiles.length === 0) {
+            log.info(
+              `No file changes detected between ${prevCommit.substring(0, 8)} and HEAD (${currentCommit.substring(0, 8)}). Skipping review.`
+            );
+            tl.setResult(
+              tl.TaskResult.Succeeded,
+              `No code modifications detected since commit ${prevCommit.substring(0, 8)}.`
+            );
+            return;
+          }
+
+          const incPaths = new Set(
+            incrementalFiles.map((f) => f.path.replace(/^[\\/]+/, "").toLowerCase())
+          );
+
+          filesToReview = allPrFiles.filter((f) =>
+            incPaths.has(f.path.replace(/^[\\/]+/, "").toLowerCase())
+          );
+
+          untouchedFilePaths = allPrFiles
+            .filter((f) => !incPaths.has(f.path.replace(/^[\\/]+/, "").toLowerCase()))
+            .map((f) => f.path);
+
+          isIncremental = true;
+          log.info(
+            `Incremental review active: ${filesToReview.length} file(s) modified in latest push, ${untouchedFilePaths.length} untouched file(s) pre-verified.`
+          );
+        } else {
+          log.warn(
+            `Previous commit ${prevCommit.substring(0, 8)} is not reachable in local repository history. Falling back to full PR review.`
+          );
+        }
+      } else {
+        log.info("No previous review state found on this PR. Performing initial review of all changed files.");
+      }
+    }
+
+    if (filesToReview.length === 0) {
+      log.info("All files in the latest push were excluded or unchanged. Skipping review.");
+      tl.setResult(tl.TaskResult.Succeeded, "No files require review in this push.");
+      return;
+    }
+
+    log.info(`Reviewing ${filesToReview.length} file(s) with AI Agent:`);
+    for (const f of filesToReview) {
+      log.info(`  • [${f.status.toUpperCase()}] ${f.path}`);
     }
 
     // Initialize AI provider session
@@ -48,18 +142,24 @@ async function run() {
     // Initialize harness comment store
     const commentStore = new CommentStore();
 
-    // Initialize persistent review progress tracker
+    // Initialize persistent review progress tracker with untouched files pre-populated
     const tracker = new ReviewProgressTracker(
-      changedFiles,
+      filesToReview,
       commentStore,
-      config.fileIgnorePatterns
+      config.fileIgnorePatterns,
+      untouchedFilePaths
     );
 
     // Run the autonomous agent loop
-    await runAgentLoop(session, config, changedFiles, commentStore, tracker);
+    const incrementalContext =
+      isIncremental && previousState
+        ? {
+            previousCommit: previousState.lastCommit,
+            untouchedCount: untouchedFilePaths.length,
+          }
+        : undefined;
 
-    // Azure DevOps API Client
-    const adoClient = new AzureDevOpsClient(config);
+    await runAgentLoop(session, config, filesToReview, commentStore, tracker, incrementalContext);
 
     if (config.dryRun) {
       log.info("DRY RUN ENABLED: Skipping comment publishing and status updates to Azure DevOps.");
@@ -74,11 +174,31 @@ async function run() {
         );
       }
     } else {
-      // Delete existing comments from previous runs
-      await adoClient.deleteExistingComments();
+      // Clean previous comments according to configured cleanCommentsMode
+      if (config.cleanCommentsMode === "outdated") {
+        if (isIncremental) {
+          // Selectively delete outdated comments on modified files only
+          await adoClient.deleteOutdatedComments(filesToReview.map((f) => f.path));
+        } else {
+          await adoClient.deleteExistingComments();
+        }
+      } else if (config.cleanCommentsMode === "all") {
+        await adoClient.deleteExistingComments();
+      } else {
+        log.info("clean_comments_mode is 'none': preserving all existing PR comments.");
+      }
 
-      // Publish all review comments (PR summary, file comments, line comments)
-      await adoClient.publishReview(commentStore);
+      // Record review state
+      const newReviewState: PreviousReviewState = {
+        lastCommit: currentCommit,
+        summaryThreadId: previousState?.summaryThreadId,
+        summaryCommentId: previousState?.summaryCommentId,
+        reviewedAt: new Date().toISOString(),
+        reviewedFiles: allPrFiles.map((f) => f.path),
+      };
+
+      // Publish all review comments and update/post summary comment
+      await adoClient.publishReview(commentStore, newReviewState);
 
       // Post PR Status Check (Branch Policy Integration)
       if (config.postPrStatus && config.pullRequestId) {

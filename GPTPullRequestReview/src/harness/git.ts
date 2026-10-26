@@ -34,6 +34,33 @@ export async function initGit(): Promise<void> {
   }
 }
 
+export async function getCurrentCommit(): Promise<string> {
+  await initGit();
+  const hash = await git.revparse(["HEAD"]);
+  return hash.trim();
+}
+
+export async function isCommitReachable(commit: string): Promise<boolean> {
+  await initGit();
+  const trimmed = (commit || "").trim();
+  if (!trimmed || trimmed.startsWith("-") || !/^[0-9a-fA-F]+$/.test(trimmed)) {
+    return false;
+  }
+  try {
+    await git.raw(["cat-file", "-e", `${trimmed}^{commit}`]);
+    return true;
+  } catch {
+    try {
+      log.info(`Attempting to fetch previous commit ${trimmed}...`);
+      await git.fetch(["origin", trimmed]);
+      await git.raw(["cat-file", "-e", `${trimmed}^{commit}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
 export async function getDiffRef(targetBranch: string): Promise<string> {
   try {
     const mergeBase = await git.raw(["merge-base", targetBranch, "HEAD"]);
@@ -45,6 +72,51 @@ export async function getDiffRef(targetBranch: string): Promise<string> {
   }
   return targetBranch;
 }
+
+export async function listIncrementalChangedFiles(
+  previousCommit: string
+): Promise<ChangedFile[]> {
+  await initGit();
+  const diffRef = `${previousCommit}..HEAD`;
+  log.info(`Computing incremental diff for '${diffRef}'...`);
+
+  const summary = await git.diffSummary([diffRef]);
+  const rawStatus = await git.diff([diffRef, "--name-status"]);
+  const statusMap = new Map<string, "added" | "modified" | "deleted" | "renamed">();
+
+  for (const line of rawStatus.split("\n")) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length >= 2) {
+      const code = parts[0].charAt(0).toUpperCase();
+      const path = parts[parts.length - 1];
+      let status: "added" | "modified" | "deleted" | "renamed" = "modified";
+      if (code === "A") status = "added";
+      else if (code === "D") status = "deleted";
+      else if (code === "R") status = "renamed";
+      else status = "modified";
+      statusMap.set(path, status);
+    }
+  }
+
+  const result: ChangedFile[] = summary.files.map((f) => {
+    const ext = getFileExtension(f.file);
+    const isBinary = f.binary || binaryExtensions.includes(ext.toLowerCase());
+    const status = statusMap.get(f.file) ?? "modified";
+    const additions = "insertions" in f ? (f as any).insertions : 0;
+    const deletions = "deletions" in f ? (f as any).deletions : 0;
+    return {
+      path: f.file,
+      status,
+      additions,
+      deletions,
+      binary: isBinary,
+    };
+  });
+
+  log.verbose(`Detected ${result.length} incremental changed file(s) since ${previousCommit}.`);
+  return result;
+}
+
 
 export async function listChangedFiles(targetBranch: string): Promise<ChangedFile[]> {
   await initGit();

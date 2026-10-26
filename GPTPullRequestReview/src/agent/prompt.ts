@@ -43,7 +43,11 @@ ${config.instructions}
 
 export function buildInitialUserMessage(
   config: TaskConfig,
-  changedFiles: ChangedFile[]
+  changedFiles: ChangedFile[],
+  incrementalContext?: {
+    previousCommit: string;
+    untouchedCount: number;
+  }
 ): string {
   const fileSummary = changedFiles
     .map(
@@ -54,14 +58,20 @@ export function buildInitialUserMessage(
     )
     .join("\n");
 
+  let incrementalSection = "";
+  if (incrementalContext) {
+    incrementalSection = `\n- **Review Mode**: Incremental (since commit \`${incrementalContext.previousCommit.substring(0, 8)}\`)
+- **Unchanged Files (Pre-verified)**: ${incrementalContext.untouchedCount} file(s)
+Only inspect the ${changedFiles.length} newly modified file(s) listed below. Untouched files have already been verified in a previous review run.\n`;
+  }
+
   return `Please review this Pull Request:
 
 - **Target Branch**: ${config.targetBranch}
 - **Source Branch**: ${config.sourceBranch || "N/A"}
 - **Pull Request ID**: ${config.pullRequestId || "N/A"}
-- **Repository**: ${config.repoName || "N/A"}
-
-### Changed Files (${changedFiles.length} files):
+- **Repository**: ${config.repoName || "N/A"}${incrementalSection}
+### ${incrementalContext ? "Newly Modified Files to Review" : "Changed Files"} (${changedFiles.length} files):
 ${fileSummary || "No changed files found."}
 
 Start by analyzing the changes. For each file you inspect, stage any comments and call \`mark_file_reviewed(filePath, notes)\` (or \`skip_file_review\`). Conclude with \`finish_review\` once all files are evaluated.`;

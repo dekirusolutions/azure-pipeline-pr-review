@@ -62,7 +62,11 @@ export async function runAgentLoop(
   config: TaskConfig,
   changedFiles: ChangedFile[],
   commentStore: CommentStore,
-  tracker: ReviewProgressTracker
+  tracker: ReviewProgressTracker,
+  incrementalContext?: {
+    previousCommit: string;
+    untouchedCount: number;
+  }
 ): Promise<void> {
   const { client, model } = session;
 
@@ -73,7 +77,7 @@ export async function runAgentLoop(
     },
     {
       role: "user",
-      content: buildInitialUserMessage(config, changedFiles),
+      content: buildInitialUserMessage(config, changedFiles, incrementalContext),
     },
   ];
 

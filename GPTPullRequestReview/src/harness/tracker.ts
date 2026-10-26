@@ -50,7 +50,8 @@ export class ReviewProgressTracker {
   constructor(
     changedFiles: ChangedFile[],
     commentStore: CommentStore,
-    customIgnorePatterns: string[] = []
+    customIgnorePatterns: string[] = [],
+    unchangedFiles: string[] = []
   ) {
     this.commentStore = commentStore;
     const patterns = [
@@ -58,8 +59,20 @@ export class ReviewProgressTracker {
       ...customIgnorePatterns.map((p) => p.trim()).filter((p) => p.length > 0),
     ];
 
+    // Pre-populate unchanged files from previous review
+    for (const filePath of unchangedFiles) {
+      const cleanPath = filePath.replace(/^[\\/]+/, "");
+      this.files.set(cleanPath, {
+        path: cleanPath,
+        status: "reviewed",
+        notes: "Unchanged since previous review",
+        reviewedAt: new Date(),
+      });
+    }
+
     for (const f of changedFiles) {
       const cleanPath = f.path.replace(/^[\\/]+/, "");
+
       
       // Auto-skip binary files
       if (f.binary) {

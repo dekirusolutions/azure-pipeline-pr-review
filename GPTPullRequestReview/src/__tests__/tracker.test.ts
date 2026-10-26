@@ -47,3 +47,26 @@ test("ReviewProgressTracker - marks reviewed and tracks completion", () => {
   assert.strictEqual(tracker.isAllReviewed(), true);
   assert.strictEqual(tracker.getReviewedFiles().length, 1);
 });
+
+test("ReviewProgressTracker - initializes with unchangedFiles pre-populated as reviewed", () => {
+  const changedFiles: ChangedFile[] = [
+    { path: "src/new-feature.ts", status: "added", additions: 20, deletions: 0, binary: false },
+  ];
+  const unchangedFiles = ["src/existing.ts", "src/legacy.ts"];
+
+  const store = new CommentStore();
+  const tracker = new ReviewProgressTracker(changedFiles, store, [], unchangedFiles);
+
+  assert.strictEqual(tracker.getPendingFiles().length, 1);
+  assert.strictEqual(tracker.getPendingFiles()[0].path, "src/new-feature.ts");
+  assert.strictEqual(tracker.getReviewedFiles().length, 2);
+
+  const existingStatus = tracker.getFileStatus("src/existing.ts");
+  assert.strictEqual(existingStatus?.status, "reviewed");
+  assert.strictEqual(existingStatus?.notes, "Unchanged since previous review");
+
+  assert.strictEqual(tracker.isAllReviewed(), false);
+  tracker.markReviewed("src/new-feature.ts", "New feature verified");
+  assert.strictEqual(tracker.isAllReviewed(), true);
+  assert.strictEqual(tracker.getReviewedFiles().length, 3);
+});

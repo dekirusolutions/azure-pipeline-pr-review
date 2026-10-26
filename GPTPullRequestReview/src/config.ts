@@ -1,5 +1,6 @@
 import * as tl from "azure-pipelines-task-lib/task";
 import { getTargetBranchName } from "./utils";
+import { ReviewMode, CleanCommentsMode } from "./harness/types";
 
 export type AIProvider = "OpenAI" | "AzureOpenAI" | "Ollama" | "Custom";
 
@@ -34,6 +35,8 @@ export interface TaskConfig {
   failOnIssues: boolean;
   instructions: string;
   fileIgnorePatterns: string[];
+  reviewMode: ReviewMode;
+  cleanCommentsMode: CleanCommentsMode;
 
   // ADO context
   targetBranch: string;
@@ -88,6 +91,19 @@ export function loadConfig(): TaskConfig {
   const defaultInstructions =
     "Act as an expert code reviewer of a Pull Request. Review code changes thoroughly for logic bugs, security vulnerabilities, edge cases, error handling, and performance regressions. Deprioritize trivial formatting nitpicks. Provide actionable and constructive recommendations.";
 
+  const reviewModeInput = (tl.getInput("review_mode") || "incremental").toLowerCase();
+  const reviewMode: ReviewMode = reviewModeInput === "full" ? "full" : "incremental";
+
+  const cleanCommentsModeInput = (tl.getInput("clean_comments_mode") || "outdated").toLowerCase();
+  let cleanCommentsMode: CleanCommentsMode = "outdated";
+  if (cleanCommentsModeInput === "all") {
+    cleanCommentsMode = "all";
+  } else if (cleanCommentsModeInput === "none") {
+    cleanCommentsMode = "none";
+  } else {
+    cleanCommentsMode = "outdated";
+  }
+
   return {
     provider,
     
@@ -122,6 +138,8 @@ export function loadConfig(): TaskConfig {
       .split(/[,\n]/)
       .map((s) => s.trim())
       .filter((s) => s.length > 0),
+    reviewMode,
+    cleanCommentsMode,
 
     // ADO context
     targetBranch,

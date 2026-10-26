@@ -16,6 +16,16 @@ export interface FileMetadata {
 
 export type CommentType = "pr" | "file" | "line";
 export type CommentSeverity = "critical" | "warning" | "suggestion" | "info";
+export type ReviewMode = "incremental" | "full";
+export type CleanCommentsMode = "outdated" | "all" | "none";
+
+export interface PreviousReviewState {
+  lastCommit: string;
+  summaryThreadId?: number;
+  summaryCommentId?: number;
+  reviewedAt: string;
+  reviewedFiles?: string[];
+}
 
 export interface StagedComment {
   id: string;
@@ -27,4 +37,5 @@ export interface StagedComment {
   content: string;
   createdAt: Date;
 }
+
 
