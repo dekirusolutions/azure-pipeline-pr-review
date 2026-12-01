@@ -4,57 +4,93 @@ import { AIClientSession } from "../provider";
 import { TaskConfig } from "../config";
 import { CommentStore } from "../harness/comments";
 import { ReviewProgressTracker } from "../harness/tracker";
-import { ChangedFile } from "../harness/types";
-import { AGENT_TOOLS, executeToolCall } from "./tools";
-import { buildSystemPrompt, buildInitialUserMessage } from "./prompt";
+import { ChangedFile, ReviewContext } from "../harness/types";
+import {
+  AGENT_TOOLS,
+  READ_ONLY_TOOL_NAMES,
+  SPECIALIST_TOOLS,
+  ToolExecutionContext,
+  executeToolCall,
+} from "./tools";
+import {
+  SpecialistLens,
+  buildSystemPrompt,
+  buildInitialUserMessage,
+} from "./prompt";
+import { LlmConversation, LlmToolCall } from "./llm";
+import { runVerificationJudge } from "./judge";
 import log from "../log";
 
+export interface AgentLoopOptions {
+  specialistLens?: SpecialistLens;
+  maxIterations?: number;
+  tools?: OpenAI.Chat.Completions.ChatCompletionTool[];
+  allowPartialFinish?: boolean;
+}
+
+type LegacyIncrementalContext = {
+  previousCommit: string;
+  untouchedCount: number;
+};
+
+function normalizeReviewContext(
+  ctx?: ReviewContext | LegacyIncrementalContext
+): ReviewContext {
+  if (!ctx) return {};
+  if ("previousCommit" in ctx && "untouchedCount" in ctx) {
+    return { incremental: ctx };
+  }
+  return ctx;
+}
+
 /**
- * Compacts older bulky diff or file-reading tool messages for files that have now been marked as reviewed.
- * Preserves message structure and tool_call_id to maintain OpenAI API schema requirements while drastically
- * shrinking context token usage.
+ * Executes tool calls while running contiguous batches of read-only tools concurrently
+ * and preserving sequential ordering for stateful/write tools.
  */
-function compactToolHistory(
-  messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
-  filePath: string,
-  notes?: string
-): number {
-  let prunedCount = 0;
-  const cleanTarget = filePath.replace(/^[\\/]+/, "").toLowerCase();
+async function executeToolCallsBatched(
+  toolCalls: LlmToolCall[],
+  toolContext: ToolExecutionContext
+): Promise<{ id: string; name: string; content: string }[]> {
+  const results: { id: string; name: string; content: string }[] = [];
+  let idx = 0;
 
-  // Find all tool call IDs associated with this file path
-  const targetToolCallIds = new Set<string>();
-
-  for (const msg of messages) {
-    if (msg.role === "assistant" && msg.tool_calls) {
-      for (const call of msg.tool_calls) {
-        if (call.type === "function" && (call.function.name === "get_diff" || call.function.name === "read_file")) {
-          try {
-            const args = JSON.parse(call.function.arguments || "{}");
-            const argPath = (args.filePath || "").replace(/^[\\/]+/, "").toLowerCase();
-            if (argPath === cleanTarget) {
-              targetToolCallIds.add(call.id);
-            }
-          } catch {
-            // Ignore parse errors
-          }
-        }
+  while (idx < toolCalls.length) {
+    const call = toolCalls[idx];
+    if (READ_ONLY_TOOL_NAMES.has(call.name)) {
+      const batch: LlmToolCall[] = [];
+      while (idx < toolCalls.length && READ_ONLY_TOOL_NAMES.has(toolCalls[idx].name)) {
+        batch.push(toolCalls[idx]);
+        idx++;
       }
+
+      if (batch.length > 1) {
+        log.info(`Executing ${batch.length} read-only tool calls concurrently...`);
+        const batchResults = await Promise.all(
+          batch.map(async (c) => ({
+            id: c.id,
+            name: c.name,
+            content: await executeToolCall(c.name, c.arguments, toolContext),
+          }))
+        );
+        results.push(...batchResults);
+      } else {
+        const single = batch[0];
+        log.info(`Executing tool: ${single.name}`);
+        results.push({
+          id: single.id,
+          name: single.name,
+          content: await executeToolCall(single.name, single.arguments, toolContext),
+        });
+      }
+    } else {
+      log.info(`Executing tool: ${call.name}`);
+      const content = await executeToolCall(call.name, call.arguments, toolContext);
+      results.push({ id: call.id, name: call.name, content });
+      idx++;
     }
   }
 
-  // Replace tool outputs with compact receipt
-  for (const msg of messages) {
-    if (msg.role === "tool" && targetToolCallIds.has(msg.tool_call_id)) {
-      if (typeof msg.content === "string" && msg.content.length > 250) {
-        const originalLength = msg.content.length;
-        msg.content = `[Context compacted: '${filePath}' has been evaluated. Notes: "${notes || "verified"}". (${originalLength} chars pruned)]`;
-        prunedCount++;
-      }
-    }
-  }
-
-  return prunedCount;
+  return results;
 }
 
 export async function runAgentLoop(
@@ -63,186 +99,253 @@ export async function runAgentLoop(
   changedFiles: ChangedFile[],
   commentStore: CommentStore,
   tracker: ReviewProgressTracker,
-  incrementalContext?: {
-    previousCommit: string;
-    untouchedCount: number;
-  }
+  contextOrIncremental?: ReviewContext | LegacyIncrementalContext,
+  options: AgentLoopOptions = {}
 ): Promise<void> {
-  const { client, model } = session;
+  const reviewContext = normalizeReviewContext(contextOrIncremental);
+  const maxIterations = options.maxIterations ?? config.maxIterations;
+  const tools = options.tools ?? AGENT_TOOLS;
+  const label = options.specialistLens ? `Specialist[${options.specialistLens}]` : "AI Review Agent";
 
-  const messages: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
-    {
-      role: "system",
-      content: buildSystemPrompt(config),
-    },
-    {
-      role: "user",
-      content: buildInitialUserMessage(config, changedFiles, incrementalContext),
-    },
-  ];
+  const conversation = new LlmConversation({
+    session,
+    config,
+    systemPrompt: buildSystemPrompt(config, options.specialistLens),
+    initialUserMessage: buildInitialUserMessage(config, changedFiles, reviewContext),
+    tools,
+  });
 
   log.info(
-    `Starting AI Review Agent loop (Provider: ${config.provider}, Model: ${model}, Max Iterations: ${config.maxIterations})...`
+    `Starting ${label} loop (Provider: ${config.provider}, Model: ${session.model}, API: ${conversation.getApiMode()}, Max Iterations: ${maxIterations})...`
   );
 
-  for (let iteration = 1; iteration <= config.maxIterations; iteration++) {
-    log.info(`Agent Turn ${iteration} of ${config.maxIterations}...`);
+  for (let iteration = 1; iteration <= maxIterations; iteration++) {
+    log.info(`${label} Turn ${iteration} of ${maxIterations}...`);
 
-    let response: OpenAI.Chat.Completions.ChatCompletion;
+    let turnResult;
     try {
-      response = await client.chat.completions.create({
-        model,
-        messages,
-        tools: AGENT_TOOLS,
-        tool_choice: "auto",
-      });
+      turnResult = await conversation.step();
     } catch (err: any) {
       const details = err.error ? ` - Details: ${JSON.stringify(err.error)}` : "";
-      log.error(`API Error during agent turn ${iteration}: ${err.message}${details}`);
+      log.error(`API Error during ${label} turn ${iteration}: ${err.message}${details}`);
       throw err;
     }
 
-    const choice = response.choices[0];
-    if (!choice || !choice.message) {
-      log.warn(`No completion choice returned by model on turn ${iteration}.`);
-      break;
-    }
-
-    if (choice.finish_reason === "length") {
+    if (turnResult.truncated) {
       log.warn(
-        `Turn ${iteration}: Model response hit maximum token limit (finish_reason='length'). Content may be truncated.`
+        `${label} Turn ${iteration}: Model response hit maximum token limit (finish_reason='${turnResult.finishReason}'). Content may be truncated.`
       );
     }
 
-    const assistantMsg = choice.message;
-    messages.push(assistantMsg);
-
-    if (assistantMsg.content) {
-      log.info(`Agent Output:\n${assistantMsg.content}`);
+    if (turnResult.text) {
+      log.info(`${label} Output:\n${turnResult.text}`);
     }
 
-    // Handle tool invocations
-    if (assistantMsg.tool_calls && assistantMsg.tool_calls.length > 0) {
-      const readOnlyTools = new Set([
-        "search_in_files",
-        "list_changed_files",
-        "get_diff",
-        "read_file",
-        "get_file_metadata",
-        "list_directory",
-        "get_commit_log",
-        "get_file_at_commit",
-        "get_review_status",
-      ]);
-
-      const toolContext = {
+    if (turnResult.toolCalls.length > 0) {
+      const toolContext: ToolExecutionContext = {
         targetBranch: config.targetBranch,
         commentStore,
         tracker,
         maxFileReadLines: config.maxFileReadLines,
+        previousCommit: reviewContext.incremental?.previousCommit,
+        diffContextLines: config.diffContextLines,
+        allowPartialFinish: options.allowPartialFinish,
       };
 
-      const toolResults: { id: string; name: string; args: string; result: string }[] = [];
-
-      const canRunParallel =
-        assistantMsg.tool_calls.length > 1 &&
-        assistantMsg.tool_calls.every(
-          (c) => c.type === "function" && readOnlyTools.has(c.function.name)
-        );
-
-      if (canRunParallel) {
-        log.info(`Executing ${assistantMsg.tool_calls.length} read-only tool calls concurrently...`);
-        const executed = await Promise.all(
-          assistantMsg.tool_calls.map(async (call) => {
-            if (call.type === "function") {
-              const toolName = call.function.name;
-              const toolArgs = call.function.arguments;
-              const result = await executeToolCall(toolName, toolArgs, toolContext);
-              return { id: call.id, name: toolName, args: toolArgs, result };
-            }
-            return { id: call.id, name: "unknown", args: "{}", result: "Unsupported tool call type." };
-          })
-        );
-        toolResults.push(...executed);
-      } else {
-
-        for (const toolCall of assistantMsg.tool_calls) {
-          if (toolCall.type === "function") {
-            const toolName = toolCall.function.name;
-            const toolArgs = toolCall.function.arguments;
-            log.info(`Executing tool: ${toolName}`);
-            const result = await executeToolCall(toolName, toolArgs, toolContext);
-            toolResults.push({ id: toolCall.id, name: toolName, args: toolArgs, result });
-          }
-        }
-      }
-
-      for (const res of toolResults) {
-        messages.push({
-          role: "tool",
-          tool_call_id: res.id,
-          content: res.result,
-        });
-
-        // If a file was marked reviewed or skipped, compact past tool outputs for this file
-        if (res.name === "mark_file_reviewed" || res.name === "skip_file_review") {
-          try {
-            const parsed = JSON.parse(res.args || "{}");
-            if (parsed.filePath) {
-              const pruned = compactToolHistory(
-                messages,
-                parsed.filePath,
-                parsed.notes || parsed.reason
-              );
-              if (pruned > 0) {
-                log.info(`Compacted ${pruned} bulky context message(s) for '${parsed.filePath}'.`);
-              }
-            }
-          } catch {
-            // Ignore parse errors
-          }
-        }
-      }
+      const toolResults = await executeToolCallsBatched(turnResult.toolCalls, toolContext);
+      conversation.addToolResults(toolResults);
     }
 
-
-    // Check if the agent called finish_review
     if (commentStore.isFinished()) {
-      log.info(`Agent signaled completion on turn ${iteration}.`);
+      log.info(`${label} signaled completion on turn ${iteration}.`);
       return;
     }
 
-    // If the model did not call any tools and provided text, check if all files are reviewed
-    if (!assistantMsg.tool_calls || assistantMsg.tool_calls.length === 0) {
-      if (tracker.isAllReviewed()) {
-        log.info(`Agent provided final response and all files are reviewed. Concluding.`);
-        if (!commentStore.getSummary() && assistantMsg.content) {
-          commentStore.setSummary(assistantMsg.content);
+    // Graceful wrap-up reminder before hitting the hard iteration limit
+    if (
+      maxIterations >= 3 &&
+      iteration === maxIterations - 1 &&
+      !commentStore.isFinished()
+    ) {
+      log.info(`${label} approaching iteration limit; requesting finalization on next turn.`);
+      conversation.addUserMessage(
+        `You have 1 turn remaining before the iteration limit. Do not start new file explorations. Review any remaining staged comments if needed and call \`finish_review\` immediately.`
+      );
+      continue;
+    }
+
+    if (turnResult.toolCalls.length === 0) {
+      if (turnResult.truncated) {
+        conversation.addUserMessage(
+          "Your previous output was truncated before finishing tool calls. Please continue and call `finish_review` when ready."
+        );
+        continue;
+      }
+
+      if (options.allowPartialFinish || tracker.isAllReviewed()) {
+        log.info(`${label} provided final response. Concluding.`);
+        if (!commentStore.getSummary() && turnResult.text) {
+          commentStore.setSummary(turnResult.text);
         }
         commentStore.markFinished();
         return;
       } else {
         const pendingCount = tracker.getPendingFiles().length;
-        log.info(`Agent provided text without tools, but ${pendingCount} file(s) remain pending. Prompting to continue.`);
-        messages.push({
-          role: "user",
-          content: `There are still ${pendingCount} unreviewed file(s) remaining in this Pull Request. Please inspect them or call skip_file_review before finishing.\n\n${tracker.getStatusReport()}`,
-        });
+        log.info(
+          `${label} provided text without tools, but ${pendingCount} file(s) remain pending. Prompting to continue.`
+        );
+        conversation.addUserMessage(
+          `There are still ${pendingCount} unreviewed file(s) remaining in this Pull Request. Please inspect them or call \`skip_file_review\` (or \`finish_review\` with \`force: true\`) before finishing.\n\n${tracker.getStatusReport()}`
+        );
       }
     }
   }
 
-  // If loop exits because max_iterations was reached
   if (!commentStore.isFinished()) {
     const pending = tracker.getPendingFiles().length;
     log.warn(
-      `Agent reached the maximum iteration limit (${config.maxIterations}) with ${pending} file(s) pending. Finalizing review.`
+      `${label} reached the maximum iteration limit (${maxIterations}) with ${pending} file(s) pending. Finalizing review.`
     );
     if (!commentStore.getSummary()) {
       commentStore.setSummary(
-        `### Pull Request Review Summary\n\n*Review completed upon reaching the maximum allowed agent iterations (${config.maxIterations}). ${pending} file(s) were pending at timeout.*\n\n${tracker.getStatusReport()}`
+        `### Pull Request Review Summary\n\n*Review completed upon reaching the maximum allowed agent iterations (${maxIterations}). ${pending} file(s) were pending at timeout.*\n\n${tracker.getStatusReport()}`
       );
     }
     commentStore.markFinished();
   }
+}
+
+export function shouldUseMultiPerspective(
+  config: TaskConfig,
+  tracker: ReviewProgressTracker,
+  changedFiles: ChangedFile[]
+): boolean {
+  if (config.reviewStrategy === "multi_perspective") {
+    return true;
+  }
+  if (config.reviewStrategy === "single") {
+    return false;
+  }
+
+  // Auto threshold: >= 6 pending files OR >= 400 total changed lines across pending files
+  const pendingPaths = new Set(
+    tracker.getPendingFiles().map((f) => f.path.toLowerCase())
+  );
+  if (pendingPaths.size >= 6) {
+    return true;
+  }
+
+  let totalChangedLines = 0;
+  for (const file of changedFiles) {
+    const clean = file.path.replace(/^[\\/]+/, "").toLowerCase();
+    if (pendingPaths.has(clean)) {
+      totalChangedLines += (file.additions || 0) + (file.deletions || 0);
+    }
+  }
+  return totalChangedLines >= 400;
+}
+
+/**
+ * Orchestrates either single-agent or parallel multi-perspective specialist review,
+ * followed by the Verification Judge pass.
+ */
+export async function runReviewOrchestrator(
+  session: AIClientSession,
+  config: TaskConfig,
+  changedFiles: ChangedFile[],
+  commentStore: CommentStore,
+  tracker: ReviewProgressTracker,
+  reviewContext: ReviewContext
+): Promise<void> {
+  const useMulti = shouldUseMultiPerspective(config, tracker, changedFiles);
+
+  if (!useMulti) {
+    await runAgentLoop(session, config, changedFiles, commentStore, tracker, reviewContext);
+    await runVerificationJudge(session, config, commentStore, reviewContext);
+    return;
+  }
+
+  const lenses: SpecialistLens[] = ["correctness", "security_robustness"];
+  const specialistMaxIterations = Math.max(10, Math.floor(config.maxIterations * 0.65));
+  log.info(
+    `Multi-perspective review active: launching ${lenses.length} specialist reviewers in parallel (${specialistMaxIterations} max turns each)...`
+  );
+
+  const pendingSet = new Set(
+    tracker.getPendingFiles().map((p) => p.path.toLowerCase())
+  );
+  const filesForSpecialists = changedFiles.filter((f) =>
+    pendingSet.has(f.path.replace(/^[\\/]+/, "").toLowerCase())
+  );
+  const activeFiles = filesForSpecialists.length > 0 ? filesForSpecialists : changedFiles;
+
+  const specialistResults = await Promise.all(
+    lenses.map(async (lens) => {
+      const subStore = new CommentStore();
+      const subTracker = new ReviewProgressTracker(
+        activeFiles,
+        subStore,
+        config.fileIgnorePatterns
+      );
+      await runAgentLoop(session, config, activeFiles, subStore, subTracker, reviewContext, {
+        specialistLens: lens,
+        maxIterations: specialistMaxIterations,
+        tools: SPECIALIST_TOOLS,
+        allowPartialFinish: true,
+      });
+      return { lens, store: subStore };
+    })
+  );
+
+  const specialistSummaries: string[] = [];
+  for (const { lens, store } of specialistResults) {
+    const summary = store.getSummary();
+    if (summary) {
+      specialistSummaries.push(`[${lens}] ${summary}`);
+    }
+    for (const c of store.getAllComments()) {
+      if (c.type === "line" && c.filePath && c.lineNumber) {
+        commentStore.addLineComment(
+          c.filePath,
+          c.lineNumber,
+          c.content,
+          c.side ?? "right",
+          c.severity,
+          c.endLineNumber,
+          c.confidence
+        );
+      } else if (c.type === "file" && c.filePath) {
+        commentStore.addFileComment(c.filePath, c.content, c.severity, c.confidence);
+      } else if (c.type === "pr") {
+        commentStore.addPrComment(c.content, c.severity, c.confidence);
+      }
+    }
+  }
+
+  // Mark remaining pending files as reviewed after specialist passes
+  for (const pending of tracker.getPendingFiles()) {
+    tracker.markReviewed(pending.path, "Evaluated by multi-perspective specialists");
+  }
+
+  const anyReject = specialistResults.some((r) => r.store.getVerdict() === "reject");
+  const anyNeedsWork = specialistResults.some((r) => r.store.getVerdict() === "needs_work");
+  const provisionalVerdict = anyReject ? "reject" : anyNeedsWork ? "needs_work" : "approve";
+  const combinedSummary =
+    specialistSummaries.length > 0
+      ? specialistSummaries.join("\n\n")
+      : "### Pull Request Review Summary\n\nNo defects identified across multi-perspective review.";
+
+  commentStore.markFinished(
+    combinedSummary,
+    provisionalVerdict,
+    anyReject || commentStore.getAllComments().some((c) => c.severity === "critical")
+  );
+
+  await runVerificationJudge(
+    session,
+    config,
+    commentStore,
+    reviewContext,
+    specialistSummaries
+  );
 }

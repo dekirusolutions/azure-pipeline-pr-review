@@ -7,12 +7,20 @@ import {
   listIncrementalChangedFiles,
   getCurrentCommit,
   isCommitReachable,
+  getCommitLog,
+  getPreloadedDiffs,
 } from "./harness/git";
+import { discoverRepoGuidelines } from "./harness/fs";
 import { CommentStore } from "./harness/comments";
 import { ReviewProgressTracker } from "./harness/tracker";
-import { runAgentLoop } from "./agent/loop";
+import { runReviewOrchestrator } from "./agent/loop";
 import { AzureDevOpsClient } from "./ado/client";
-import { PreviousReviewState, ChangedFile } from "./harness/types";
+import {
+  PreviousReviewState,
+  ChangedFile,
+  ReviewContext,
+  IterationContext,
+} from "./harness/types";
 import log from "./log";
 
 async function run() {
@@ -33,6 +41,9 @@ async function run() {
     log.info(`PR ID: ${config.pullRequestId || "unknown"}`);
     log.info(`Repository: ${config.repoName || "unknown"}`);
     log.info(`Review Mode: ${config.reviewMode}`);
+    log.info(`Review Strategy: ${config.reviewStrategy}`);
+    log.info(`Reasoning Effort: ${config.reasoningEffort} (API Mode: ${config.apiMode})`);
+    log.info(`Verification Judge: ${config.enableVerificationPass ? "enabled" : "disabled"}`);
     log.info(`Clean Comments Mode: ${config.cleanCommentsMode}`);
 
     const currentCommit = await getCurrentCommit();
@@ -150,7 +161,6 @@ async function run() {
       untouchedFilePaths
     );
 
-    // Run the autonomous agent loop
     const incrementalContext =
       isIncremental && previousState
         ? {
@@ -159,7 +169,49 @@ async function run() {
           }
         : undefined;
 
-    await runAgentLoop(session, config, filesToReview, commentStore, tracker, incrementalContext);
+    // Gather holistic PR and repository context before turn 1
+    log.info("Gathering PR metadata, discussions, repository guidelines, and annotated diffs...");
+    const pendingFilePaths = tracker.getPendingFiles().map((f) => f.path);
+
+    const [prMetadata, existingThreads, iterationContext, commitLog, repoGuidelines, preloaded] =
+      await Promise.all([
+        config.pullRequestId ? adoClient.getPullRequestMetadata() : Promise.resolve(null),
+        config.pullRequestId ? adoClient.getExistingThreads() : Promise.resolve([]),
+        config.pullRequestId
+          ? adoClient.getLatestIterationContext()
+          : Promise.resolve<IterationContext | undefined>(undefined),
+        getCommitLog(config.targetBranch, 15),
+        discoverRepoGuidelines(),
+        getPreloadedDiffs(config.targetBranch, pendingFilePaths, {
+          baseCommit: isIncremental ? previousState?.lastCommit : undefined,
+          contextLines: config.diffContextLines,
+        }),
+      ]);
+
+    log.info(
+      `Context ready: preloaded ${preloaded.includedFiles.length} diff(s), ${preloaded.omittedFiles.length} deferred, ${repoGuidelines.length} guideline file(s), ${existingThreads.length} existing thread(s).`
+    );
+
+    const reviewContext: ReviewContext = {
+      prMetadata: prMetadata ?? undefined,
+      existingThreads,
+      commitLog,
+      repoGuidelines,
+      preloadedDiffs: preloaded.diffText,
+      preloadedFilePaths: preloaded.includedFiles,
+      omittedDiffFilePaths: preloaded.omittedFiles,
+      incremental: incrementalContext,
+    };
+
+    // Run single or multi-perspective review + Verification Judge pass
+    await runReviewOrchestrator(
+      session,
+      config,
+      filesToReview,
+      commentStore,
+      tracker,
+      reviewContext
+    );
 
     if (config.dryRun) {
       log.info("DRY RUN ENABLED: Skipping comment publishing and status updates to Azure DevOps.");
@@ -167,10 +219,11 @@ async function run() {
       const comments = commentStore.getAllComments();
       log.info(`Staged Comments (${comments.length}):`);
       for (const c of comments) {
+        const lineStr = c.lineNumber
+          ? `:${c.lineNumber}${c.endLineNumber ? `-${c.endLineNumber}` : ""}`
+          : "";
         log.info(
-          `  • [${c.type.toUpperCase()}] ${c.filePath || ""}${
-            c.lineNumber ? `:${c.lineNumber}` : ""
-          } [${c.severity || "info"}]: ${c.content}`
+          `  • [${c.type.toUpperCase()}] ${c.filePath || ""}${lineStr} [${c.severity || "info"}]: ${c.content}`
         );
       }
     } else {
@@ -198,7 +251,7 @@ async function run() {
       };
 
       // Publish all review comments and update/post summary comment
-      await adoClient.publishReview(commentStore, newReviewState);
+      await adoClient.publishReview(commentStore, newReviewState, iterationContext);
 
       // Post PR Status Check (Branch Policy Integration)
       if (config.postPrStatus && config.pullRequestId) {
@@ -227,7 +280,6 @@ async function run() {
         "Pull Request successfully reviewed by AI Agent."
       );
     }
-
   } catch (err: any) {
     log.error(`Task execution failed: ${err.message}`);
     if (err.stack) {

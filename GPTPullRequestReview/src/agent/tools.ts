@@ -1,5 +1,12 @@
 import OpenAI from "openai";
-import { listChangedFiles, getDiff, getCommitLog, getFileAtCommit, searchInFiles } from "../harness/git";
+import {
+  listChangedFiles,
+  getDiff,
+  getCommitLog,
+  getFileAtCommit,
+  searchInFiles,
+  findFiles,
+} from "../harness/git";
 import { readFileLines, getFileMetadata, listDirectory } from "../harness/fs";
 import { CommentStore } from "../harness/comments";
 import { ReviewProgressTracker } from "../harness/tracker";
@@ -11,7 +18,7 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
     function: {
       name: "search_in_files",
       description:
-        "Search repository code for regex or text patterns (git grep) to find function usages, callers, or symbol definitions across the codebase.",
+        "Search repository code (git grep) to find function usages, callers, implementations, or symbol definitions across the codebase.",
       parameters: {
         type: "object",
         properties: {
@@ -25,7 +32,19 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
           },
           maxResults: {
             type: "integer",
-            description: "Maximum number of matching lines to return (default: 30).",
+            description: "Maximum number of matching lines to return (default: 30, max: 200).",
+          },
+          caseSensitive: {
+            type: "boolean",
+            description: "Set true for case-sensitive search (default: false).",
+          },
+          literal: {
+            type: "boolean",
+            description: "Set true for literal fixed-string matching instead of regex (default: false).",
+          },
+          contextLines: {
+            type: "integer",
+            description: "Optional number of surrounding context lines around each match (0-5).",
           },
         },
         required: ["query"],
@@ -35,8 +54,28 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
   {
     type: "function",
     function: {
+      name: "find_files",
+      description:
+        "Find tracked files in the repository by glob or path substring (backed by git ls-files). Useful for locating related tests, interfaces, or callers across nested directories.",
+      parameters: {
+        type: "object",
+        properties: {
+          pattern: {
+            type: "string",
+            description: "Optional glob or substring filter (e.g. '*.test.ts', 'auth', 'src/**/controller*').",
+          },
+          maxResults: {
+            type: "integer",
+            description: "Maximum number of paths to return (default: 100, max: 500).",
+          },
+        },
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "list_changed_files",
-
       description:
         "List all files modified, added, deleted, or renamed in this Pull Request, including addition/deletion stats and binary flags.",
       parameters: {
@@ -50,7 +89,7 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
     function: {
       name: "get_diff",
       description:
-        "Retrieve git unified diff for either the entire Pull Request or for a specific file.",
+        "Retrieve line-numbered unified git diff (`[OLD | NEW]`) for the entire Pull Request or for a specific file.",
       parameters: {
         type: "object",
         properties: {
@@ -58,6 +97,16 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
             type: "string",
             description:
               "Optional relative path of a specific file to get diff for. If omitted, diff for the whole PR is returned.",
+          },
+          scope: {
+            type: "string",
+            enum: ["incremental", "pr"],
+            description:
+              "In incremental reviews, 'incremental' (default) diffs since the last reviewed commit, while 'pr' diffs the full PR against targetBranch.",
+          },
+          contextLines: {
+            type: "integer",
+            description: "Number of surrounding unchanged context lines to show (default: configured, 1-30).",
           },
         },
       },
@@ -121,6 +170,10 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
             type: "string",
             description: "Relative directory path (use '.' for repository root).",
           },
+          maxDepth: {
+            type: "integer",
+            description: "Maximum traversal depth (default: 3, range: 1-5).",
+          },
         },
       },
     },
@@ -173,7 +226,7 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
     function: {
       name: "mark_file_reviewed",
       description:
-        "Mark a file as reviewed in the persistent tracker. Records key notes for the final review summary and triggers context pruning.",
+        "Mark a file as reviewed in the progress tracker and record key findings.",
       parameters: {
         type: "object",
         properties: {
@@ -228,9 +281,82 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
   {
     type: "function",
     function: {
+      name: "list_staged_comments",
+      description:
+        "List all currently staged review comments with their IDs, file paths, line numbers, severities, and confidence scores so you can verify, refine, or remove false positives.",
+      parameters: {
+        type: "object",
+        properties: {},
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "update_comment",
+      description:
+        "Update an existing staged review comment (e.g. refine explanation, fix line range, adjust severity or confidence) after gathering more context.",
+      parameters: {
+        type: "object",
+        properties: {
+          id: {
+            type: "string",
+            description: "The ID of the staged comment to update.",
+          },
+          content: {
+            type: "string",
+            description: "Updated markdown comment content.",
+          },
+          severity: {
+            type: "string",
+            enum: ["critical", "warning", "suggestion", "info"],
+            description: "Updated severity level.",
+          },
+          lineNumber: {
+            type: "integer",
+            description: "Updated 1-indexed start line number (for line comments).",
+          },
+          endLineNumber: {
+            type: "integer",
+            description: "Updated 1-indexed end line number (for multi-line comments).",
+          },
+          confidence: {
+            type: "number",
+            description: "Updated confidence score from 0.0 to 1.0.",
+          },
+        },
+        required: ["id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "remove_comment",
+      description:
+        "Remove a staged comment if subsequent investigation shows it was a false positive, duplicate, or low-value nitpick.",
+      parameters: {
+        type: "object",
+        properties: {
+          id: {
+            type: "string",
+            description: "The ID of the staged comment to remove.",
+          },
+          reason: {
+            type: "string",
+            description: "Brief reason for removing the comment.",
+          },
+        },
+        required: ["id"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "add_pr_comment",
       description:
-        "Stage an overall Pull Request level comment (general summary, architectural review, or high-level observations).",
+        "Stage a distinct Pull Request level comment for a cross-file or architectural defect. Do NOT use this to duplicate the final finish_review summary.",
       parameters: {
         type: "object",
         properties: {
@@ -242,7 +368,11 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
             type: "string",
             enum: ["critical", "warning", "suggestion", "info"],
             description:
-              "Severity level ('critical' for blocker/security/crashes, 'warning' for risks/bugs, 'suggestion' for best practices, 'info' for notes).",
+              "Severity level ('critical' for blocker/security/crashes, 'warning' for risks/bugs, 'suggestion' for concrete improvements, 'info' for notes).",
+          },
+          confidence: {
+            type: "number",
+            description: "Confidence score from 0.0 to 1.0 that this is a real, actionable defect.",
           },
         },
         required: ["content"],
@@ -254,7 +384,7 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
     function: {
       name: "add_file_comment",
       description:
-        "Stage a file-level review comment for general issues or observations affecting an entire file.",
+        "Stage a file-level review comment for verified issues affecting an entire file.",
       parameters: {
         type: "object",
         properties: {
@@ -270,7 +400,11 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
             type: "string",
             enum: ["critical", "warning", "suggestion", "info"],
             description:
-              "Severity level ('critical' for blocker/security, 'warning' for bugs, 'suggestion' for tips, 'info' for notes).",
+              "Severity level ('critical' for blocker/security, 'warning' for bugs, 'suggestion' for concrete improvements, 'info' for notes).",
+          },
+          confidence: {
+            type: "number",
+            description: "Confidence score from 0.0 to 1.0 that this is a real, actionable issue.",
           },
         },
         required: ["filePath", "content"],
@@ -282,7 +416,7 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
     function: {
       name: "add_line_comment",
       description:
-        "Stage a precise line-level review comment targeting a specific line of code in a modified file.",
+        "Stage a precise line-level or multi-line review comment targeting verified defects. Supports Azure DevOps ```suggestion blocks when the suggested replacement exactly spans lineNumber..endLineNumber on side='right'.",
       parameters: {
         type: "object",
         properties: {
@@ -292,23 +426,31 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
           },
           lineNumber: {
             type: "integer",
-            description: "1-indexed line number in the current version of the file.",
+            description: "1-indexed start line number (NEW line for side='right', OLD line for side='left').",
+          },
+          endLineNumber: {
+            type: "integer",
+            description: "Optional 1-indexed end line number (inclusive) for multi-line comments.",
           },
           content: {
             type: "string",
-            description: "The review comment explaining the defect, risk, and suggested fix.",
+            description: "The review comment explaining the concrete failure scenario, evidence, and fix.",
           },
           side: {
             type: "string",
             enum: ["right", "left"],
             description:
-              "'right' for added/modified code (default), or 'left' for deleted code in base version.",
+              "'right' for current/modified code (default), or 'left' for deleted code in base version.",
           },
           severity: {
             type: "string",
             enum: ["critical", "warning", "suggestion", "info"],
             description:
-              "Severity level ('critical' for security/crash/bug, 'warning' for risk, 'suggestion' for tip, 'info' for note).",
+              "Severity level ('critical' for security/crash/bug, 'warning' for risk, 'suggestion' for concrete improvement, 'info' for note).",
+          },
+          confidence: {
+            type: "number",
+            description: "Confidence score from 0.0 to 1.0 that this is a verified defect.",
           },
         },
         required: ["filePath", "lineNumber", "content"],
@@ -320,14 +462,14 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
     function: {
       name: "finish_review",
       description:
-        "Signal that the review is complete and finalize the review findings with an executive summary. Requires all changed files to be evaluated unless force=true.",
+        "Signal that the review is complete and finalize the review findings with an executive summary.",
       parameters: {
         type: "object",
         properties: {
           summary: {
             type: "string",
             description:
-              "Comprehensive summary of the Pull Request review, overall verdict, risk assessment, and key findings.",
+              "Concise, high-signal summary of the Pull Request review, overall verdict, risk assessment, and verified findings.",
           },
           verdict: {
             type: "string",
@@ -338,7 +480,7 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
           hasCriticalIssues: {
             type: "boolean",
             description:
-              "Set to true if any critical bugs, security vulnerabilities, or blocking defects were discovered.",
+              "Set to true only if verified critical bugs, security vulnerabilities, or blocking defects were discovered.",
           },
           force: {
             type: "boolean",
@@ -352,11 +494,50 @@ export const AGENT_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = [
   },
 ];
 
+export const READ_ONLY_TOOL_NAMES = new Set([
+  "search_in_files",
+  "find_files",
+  "list_changed_files",
+  "get_diff",
+  "read_file",
+  "get_file_metadata",
+  "list_directory",
+  "get_commit_log",
+  "get_file_at_commit",
+  "get_review_status",
+  "list_staged_comments",
+]);
+
+const JUDGE_TOOL_NAMES = new Set([
+  "read_file",
+  "search_in_files",
+  "get_diff",
+  "get_file_at_commit",
+  "find_files",
+]);
+
+export const JUDGE_READ_ONLY_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = AGENT_TOOLS.filter(
+  (t) => t.type === "function" && JUDGE_TOOL_NAMES.has(t.function.name)
+);
+
+const TRACKER_CEREMONY_TOOLS = new Set([
+  "mark_file_reviewed",
+  "skip_file_review",
+  "get_review_status",
+]);
+
+export const SPECIALIST_TOOLS: OpenAI.Chat.Completions.ChatCompletionTool[] = AGENT_TOOLS.filter(
+  (t) => t.type === "function" && !TRACKER_CEREMONY_TOOLS.has(t.function.name)
+);
+
 export interface ToolExecutionContext {
   targetBranch: string;
   commentStore: CommentStore;
   tracker: ReviewProgressTracker;
   maxFileReadLines: number;
+  previousCommit?: string;
+  diffContextLines?: number;
+  allowPartialFinish?: boolean;
 }
 
 export async function executeToolCall(
@@ -379,8 +560,17 @@ export async function executeToolCall(
         return await searchInFiles(
           parsedArgs.query,
           parsedArgs.filePattern,
-          parsedArgs.maxResults ?? 30
+          parsedArgs.maxResults ?? 30,
+          {
+            caseSensitive: parsedArgs.caseSensitive,
+            literal: parsedArgs.literal,
+            contextLines: parsedArgs.contextLines,
+          }
         );
+      }
+
+      case "find_files": {
+        return await findFiles(parsedArgs.pattern, parsedArgs.maxResults ?? 100);
       }
 
       case "list_changed_files": {
@@ -389,7 +579,12 @@ export async function executeToolCall(
       }
 
       case "get_diff": {
-        return await getDiff(context.targetBranch, parsedArgs.filePath);
+        const useIncrementalBase =
+          Boolean(context.previousCommit) && parsedArgs.scope !== "pr";
+        return await getDiff(context.targetBranch, parsedArgs.filePath, {
+          baseCommit: useIncrementalBase ? context.previousCommit : undefined,
+          contextLines: parsedArgs.contextLines ?? context.diffContextLines ?? 8,
+        });
       }
 
       case "read_file": {
@@ -407,7 +602,10 @@ export async function executeToolCall(
       }
 
       case "list_directory": {
-        return await listDirectory(parsedArgs.directoryPath || ".");
+        return await listDirectory(
+          parsedArgs.directoryPath || ".",
+          parsedArgs.maxDepth ?? 3
+        );
       }
 
       case "get_commit_log": {
@@ -434,15 +632,38 @@ export async function executeToolCall(
         return context.tracker.getStatusReport();
       }
 
+      case "list_staged_comments": {
+        return context.commentStore.formatCommentsForReview();
+      }
+
+      case "update_comment": {
+        return context.commentStore.updateComment(parsedArgs.id, {
+          content: parsedArgs.content,
+          severity: parsedArgs.severity,
+          lineNumber: parsedArgs.lineNumber,
+          endLineNumber: parsedArgs.endLineNumber,
+          confidence: parsedArgs.confidence,
+        });
+      }
+
+      case "remove_comment": {
+        return context.commentStore.removeComment(parsedArgs.id, parsedArgs.reason);
+      }
+
       case "add_pr_comment": {
-        return context.commentStore.addPrComment(parsedArgs.content, parsedArgs.severity);
+        return context.commentStore.addPrComment(
+          parsedArgs.content,
+          parsedArgs.severity,
+          parsedArgs.confidence
+        );
       }
 
       case "add_file_comment": {
         return context.commentStore.addFileComment(
           parsedArgs.filePath,
           parsedArgs.content,
-          parsedArgs.severity
+          parsedArgs.severity,
+          parsedArgs.confidence
         );
       }
 
@@ -452,15 +673,17 @@ export async function executeToolCall(
           parsedArgs.lineNumber,
           parsedArgs.content,
           parsedArgs.side ?? "right",
-          parsedArgs.severity
+          parsedArgs.severity,
+          parsedArgs.endLineNumber,
+          parsedArgs.confidence
         );
       }
 
       case "finish_review": {
         const pendingFiles = context.tracker.getPendingFiles();
-        if (pendingFiles.length > 0 && !parsedArgs.force) {
+        if (pendingFiles.length > 0 && !parsedArgs.force && !context.allowPartialFinish) {
           const pendingList = pendingFiles.map((f) => f.path).join(", ");
-          return `Cannot finalize review: ${pendingFiles.length} changed file(s) have not been reviewed yet: [${pendingList}]. Please review or skip them using 'mark_file_reviewed' or 'skip_file_review'. If you intentionally wish to stop now, call 'finish_review' with force: true.`;
+          return `Cannot finalize review: ${pendingFiles.length} changed file(s) have not been reviewed yet: [${pendingList}]. Please mark or skip them using 'mark_file_reviewed' or 'skip_file_review', or pass force: true if you intentionally investigated by risk.`;
         }
 
         context.commentStore.markFinished(
@@ -474,7 +697,6 @@ export async function executeToolCall(
       default:
         return `Unknown tool name: '${name}'. Please choose from available tools.`;
     }
-
   } catch (err: any) {
     log.warn(`Tool execution error in '${name}': ${err.message}`);
     return `Error executing tool '${name}': ${err.message}`;

@@ -211,14 +211,14 @@
       "label": "Review Guidelines / Instructions",
       "required": false,
       "helpMarkDown": "Custom review guidelines, coding standards, or domain-specific instructions for the agent.",
-      "defaultValue": "Act as an expert code reviewer of a Pull Request. Review code changes thoroughly for logic bugs, security vulnerabilities, edge cases, error handling, and performance regressions. Deprioritize trivial formatting nitpicks. Provide actionable and constructive recommendations.",
+      "defaultValue": "Act as an elite code reviewer for a Pull Request. Focus exclusively on concrete, verified defects introduced or worsened by this change: logic bugs, security vulnerabilities, unhandled edge cases, error-handling gaps, concurrency issues, and performance regressions. Do not emit speculative advice, diff restatements, or trivial formatting nitpicks. Zero comments is ideal for a clean PR.",
       "groupName": "agent"
     },
     {
       "name": "max_iterations",
       "type": "int",
       "label": "Maximum Agent Turns",
-      "defaultValue": "25",
+      "defaultValue": "30",
       "required": false,
       "helpMarkDown": "Maximum number of tool call iterations before finalizing review.",
       "groupName": "agent"
@@ -285,6 +285,89 @@
       "required": false,
       "helpMarkDown": "Post review status check to the Pull Request for branch policy gating.",
       "groupName": "agent"
+    },
+    {
+      "name": "reasoning_effort",
+      "type": "pickList",
+      "label": "Reasoning Effort",
+      "defaultValue": "auto",
+      "required": false,
+      "helpMarkDown": "Reasoning effort for reasoning-capable models (e.g. GPT-5/GPT-6/o-series). 'auto' uses 'high' for supported reasoning models.",
+      "options": {
+        "auto": "Auto (high for reasoning models)",
+        "default": "Provider Default (omit parameter)",
+        "none": "None",
+        "minimal": "Minimal",
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
+        "xhigh": "Extra High (xhigh)"
+      },
+      "groupName": "agent"
+    },
+    {
+      "name": "review_strategy",
+      "type": "pickList",
+      "label": "Review Strategy",
+      "defaultValue": "auto",
+      "required": false,
+      "helpMarkDown": "Controls single-agent vs multi-perspective parallel specialist review. 'auto' enables multi-perspective specialists on larger PRs (>=6 files or >=400 changed lines).",
+      "options": {
+        "auto": "Auto (multi-perspective for larger PRs)",
+        "single": "Single Agent",
+        "multi_perspective": "Multi-Perspective Specialists"
+      },
+      "groupName": "agent"
+    },
+    {
+      "name": "enable_verification_pass",
+      "type": "boolean",
+      "label": "Enable Verification Judge Pass",
+      "defaultValue": "true",
+      "required": false,
+      "helpMarkDown": "Runs a second-pass verification critic to verify line numbers, eliminate false positives/nitpicks, and deduplicate findings before posting to Azure DevOps.",
+      "groupName": "agent"
+    },
+    {
+      "name": "api_mode",
+      "type": "pickList",
+      "label": "OpenAI API Mode",
+      "defaultValue": "auto",
+      "required": false,
+      "helpMarkDown": "Selects between OpenAI Responses API (preserves multi-turn reasoning state) and Chat Completions API. 'auto' uses Responses API for direct OpenAI reasoning models with automatic fallback.",
+      "options": {
+        "auto": "Auto (Responses API for OpenAI reasoning models)",
+        "chat_completions": "Chat Completions",
+        "responses": "Responses API"
+      },
+      "groupName": "advanced"
+    },
+    {
+      "name": "min_comment_confidence",
+      "type": "string",
+      "label": "Minimum Comment Confidence",
+      "defaultValue": "0.7",
+      "required": false,
+      "helpMarkDown": "Minimum confidence threshold (0.0 to 1.0) required to publish a staged review comment.",
+      "groupName": "advanced"
+    },
+    {
+      "name": "diff_context_lines",
+      "type": "int",
+      "label": "Diff Context Lines",
+      "defaultValue": "8",
+      "required": false,
+      "helpMarkDown": "Number of surrounding unchanged context lines included in git diffs (1 to 30).",
+      "groupName": "advanced"
+    },
+    {
+      "name": "max_context_tokens",
+      "type": "int",
+      "label": "Max Context Tokens Budget",
+      "defaultValue": "100000",
+      "required": false,
+      "helpMarkDown": "Estimated token threshold before older read-only tool outputs are compacted.",
+      "groupName": "advanced"
     },
     {
       "name": "ado_api_version",

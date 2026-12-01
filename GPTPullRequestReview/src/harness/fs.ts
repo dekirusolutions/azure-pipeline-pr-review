@@ -3,8 +3,7 @@ import * as path from "path";
 import * as tl from "azure-pipelines-task-lib/task";
 import binaryExtensions from "binary-extensions";
 import { getFileExtension } from "../utils";
-import { FileMetadata } from "./types";
-import log from "../log";
+import { FileMetadata, RepoContextFile } from "./types";
 
 function getWorkspaceRoot(): string {
   return tl.getVariable("System.DefaultWorkingDirectory") || process.cwd();
@@ -12,14 +11,14 @@ function getWorkspaceRoot(): string {
 
 function resolveSafePath(userPath: string): string {
   const root = path.resolve(getWorkspaceRoot());
-  const resolved = path.resolve(root, userPath);
+  const cleanRelative = userPath.replace(/^[\\/]+/, "");
+  const resolved = path.resolve(root, cleanRelative || ".");
   const rel = path.relative(root, resolved);
   if (rel.startsWith("..") || path.isAbsolute(rel)) {
     throw new Error(`Access denied: path '${userPath}' is outside the workspace root.`);
   }
   return resolved;
 }
-
 
 export function isBinaryFile(fullPath: string): boolean {
   const ext = getFileExtension(fullPath).toLowerCase();
@@ -85,10 +84,32 @@ export async function readFileLines(
   }
 
   if (end < totalLines) {
-    output.push(`\n[Pagination notice: Showing lines ${start}-${end} of ${totalLines}. Use startLine=${end + 1} to read subsequent lines.]`);
+    output.push(
+      `\n[Pagination notice: Showing lines ${start}-${end} of ${totalLines}. Use startLine=${end + 1} to read subsequent lines.]`
+    );
   }
 
   return output.join("\n");
+}
+
+/**
+ * Returns the character length of a 1-indexed line in a workspace file,
+ * or undefined if the file is unavailable, binary, or the line is out of range.
+ */
+export function getFileLineLength(filePath: string, lineNumber: number): number | undefined {
+  try {
+    if (!Number.isInteger(lineNumber) || lineNumber < 1) return undefined;
+    const fullPath = resolveSafePath(filePath);
+    if (!fs.existsSync(fullPath)) return undefined;
+    const stat = fs.statSync(fullPath);
+    if (!stat.isFile() || isBinaryFile(fullPath)) return undefined;
+
+    const lines = fs.readFileSync(fullPath, "utf-8").split(/\r?\n/);
+    if (lineNumber > lines.length) return undefined;
+    return lines[lineNumber - 1].length;
+  } catch {
+    return undefined;
+  }
 }
 
 export async function getFileMetadata(filePath: string): Promise<FileMetadata | string> {
@@ -119,7 +140,22 @@ export async function getFileMetadata(filePath: string): Promise<FileMetadata | 
   }
 }
 
-export async function listDirectory(dirPath: string = ".", maxDepth: number = 2): Promise<string> {
+const IGNORED_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "dist",
+  "bin",
+  "obj",
+  ".vs",
+  ".next",
+  "coverage",
+]);
+
+export async function listDirectory(
+  dirPath: string = ".",
+  maxDepth: number = 3,
+  maxEntries: number = 200
+): Promise<string> {
   try {
     const fullPath = resolveSafePath(dirPath);
     if (!fs.existsSync(fullPath)) {
@@ -131,12 +167,28 @@ export async function listDirectory(dirPath: string = ".", maxDepth: number = 2)
       return `Error: '${dirPath}' is a file, not a directory.`;
     }
 
+    const clampedDepth = Math.min(Math.max(Math.floor(maxDepth), 1), 5);
+    const clampedEntries = Math.min(Math.max(Math.floor(maxEntries), 10), 1000);
     const entries: string[] = [];
+    let truncated = false;
+
     function walk(currentDir: string, currentRelative: string, depth: number) {
-      if (depth > maxDepth) return;
+      if (depth > clampedDepth || truncated) return;
       const items = fs.readdirSync(currentDir, { withFileTypes: true });
+      items.sort((a, b) => {
+        if (a.isDirectory() !== b.isDirectory()) {
+          return a.isDirectory() ? -1 : 1;
+        }
+        return a.name.localeCompare(b.name);
+      });
+
       for (const item of items) {
-        if (item.name === ".git" || item.name === "node_modules") continue;
+        if (IGNORED_DIRS.has(item.name)) continue;
+        if (entries.length >= clampedEntries) {
+          truncated = true;
+          return;
+        }
+
         const rel = currentRelative ? `${currentRelative}/${item.name}` : item.name;
         const itemFullPath = path.join(currentDir, item.name);
         if (item.isDirectory()) {
@@ -153,9 +205,65 @@ export async function listDirectory(dirPath: string = ".", maxDepth: number = 2)
       }
     }
 
-    walk(fullPath, dirPath === "." ? "" : dirPath, 1);
-    return entries.length > 0 ? entries.join("\n") : "Directory is empty.";
+    const cleanRoot = dirPath === "." ? "" : dirPath.replace(/^[\\/]+|[\\/]+$/g, "");
+    walk(fullPath, cleanRoot, 1);
+
+    if (entries.length === 0) {
+      return "Directory is empty.";
+    }
+
+    if (truncated) {
+      entries.push(`\n[Directory listing truncated at ${clampedEntries} entries. Pass a deeper directoryPath or use find_files.]`);
+    }
+
+    return entries.join("\n");
   } catch (err: any) {
     return `Error listing directory '${dirPath}': ${err.message}`;
   }
+}
+
+const GUIDELINE_CANDIDATES: { path: string; maxChars: number }[] = [
+  { path: "AGENTS.md", maxChars: 4000 },
+  { path: "CLAUDE.md", maxChars: 4000 },
+  { path: ".github/copilot-instructions.md", maxChars: 4000 },
+  { path: ".cursorrules", maxChars: 4000 },
+  { path: "CONTRIBUTING.md", maxChars: 3000 },
+  { path: "README.md", maxChars: 2500 },
+];
+
+/**
+ * Discovers repository-level AI/coding guidelines and documentation to ground the review
+ * in local conventions.
+ */
+export async function discoverRepoGuidelines(
+  maxTotalChars: number = 8000
+): Promise<RepoContextFile[]> {
+  const results: RepoContextFile[] = [];
+  let remaining = maxTotalChars;
+
+  for (const candidate of GUIDELINE_CANDIDATES) {
+    if (remaining <= 200) break;
+    try {
+      const fullPath = resolveSafePath(candidate.path);
+      if (!fs.existsSync(fullPath)) continue;
+      const stat = fs.statSync(fullPath);
+      if (!stat.isFile() || isBinaryFile(fullPath)) continue;
+
+      const raw = fs.readFileSync(fullPath, "utf-8").trim();
+      if (!raw) continue;
+
+      const limit = Math.min(candidate.maxChars, remaining);
+      const content =
+        raw.length > limit
+          ? `${raw.substring(0, limit)}\n...[truncated]`
+          : raw;
+
+      results.push({ path: candidate.path, content });
+      remaining -= content.length;
+    } catch {
+      // Ignore unreadable files
+    }
+  }
+
+  return results;
 }

@@ -1,7 +1,13 @@
 import test from "node:test";
 import assert from "node:assert";
-import * as path from "path";
-import { readFileLines, isBinaryFile, getFileMetadata } from "../harness/fs";
+import {
+  readFileLines,
+  isBinaryFile,
+  getFileMetadata,
+  getFileLineLength,
+  listDirectory,
+  discoverRepoGuidelines,
+} from "../harness/fs";
 
 test("readFileLines - reads existing file with 1-indexed line numbers", async () => {
   const result = await readFileLines("package.json", 1, 5);
@@ -30,4 +36,23 @@ test("getFileMetadata - returns line count and size for text file", async () => 
     assert.ok(meta.lineCount > 0);
     assert.ok(meta.sizeBytes > 0);
   }
+});
+
+test("getFileLineLength - returns line character length and handles out-of-bounds", () => {
+  const len = getFileLineLength("package.json", 1);
+  assert.strictEqual(len, 1); // "{"
+  assert.strictEqual(getFileLineLength("package.json", 99999), undefined);
+  assert.strictEqual(getFileLineLength("does_not_exist.txt", 1), undefined);
+});
+
+test("listDirectory - traverses up to depth 3 while ignoring node_modules and dist", async () => {
+  const listing = await listDirectory("src", 3);
+  assert.ok(listing.includes("harness/git.ts"));
+  assert.ok(!listing.includes("node_modules"));
+  assert.ok(!listing.includes("dist/"));
+});
+
+test("discoverRepoGuidelines - returns array cleanly without throwing", async () => {
+  const guidelines = await discoverRepoGuidelines();
+  assert.ok(Array.isArray(guidelines));
 });

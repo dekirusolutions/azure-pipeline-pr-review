@@ -1,6 +1,12 @@
 import * as tl from "azure-pipelines-task-lib/task";
 import { getTargetBranchName } from "./utils";
-import { ReviewMode, CleanCommentsMode } from "./harness/types";
+import {
+  ReviewMode,
+  CleanCommentsMode,
+  ReasoningEffort,
+  ApiMode,
+  ReviewStrategy,
+} from "./harness/types";
 
 export type AIProvider = "OpenAI" | "AzureOpenAI" | "Ollama" | "Custom";
 
@@ -37,6 +43,13 @@ export interface TaskConfig {
   fileIgnorePatterns: string[];
   reviewMode: ReviewMode;
   cleanCommentsMode: CleanCommentsMode;
+  reasoningEffort: ReasoningEffort;
+  apiMode: ApiMode;
+  reviewStrategy: ReviewStrategy;
+  enableVerificationPass: boolean;
+  minCommentConfidence: number;
+  diffContextLines: number;
+  maxContextTokens: number;
 
   // ADO context
   targetBranch: string;
@@ -66,6 +79,42 @@ function getSecretInput(name: string, fallbackName?: string): string | undefined
   return val || undefined;
 }
 
+function parseReasoningEffort(raw?: string): ReasoningEffort {
+  const val = (raw || "auto").trim().toLowerCase();
+  const valid: ReasoningEffort[] = [
+    "auto",
+    "default",
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+  ];
+  return (valid.includes(val as ReasoningEffort) ? val : "auto") as ReasoningEffort;
+}
+
+function parseApiMode(raw?: string): ApiMode {
+  const val = (raw || "auto").trim().toLowerCase();
+  if (val === "chat_completions" || val === "responses") {
+    return val;
+  }
+  return "auto";
+}
+
+function parseReviewStrategy(raw?: string): ReviewStrategy {
+  const val = (raw || "auto").trim().toLowerCase();
+  if (val === "single" || val === "multi_perspective") {
+    return val;
+  }
+  return "auto";
+}
+
+function clampNumber(val: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(val)) return fallback;
+  return Math.min(Math.max(val, min), max);
+}
+
 export function loadConfig(): TaskConfig {
   const providerInput = tl.getInput("provider") ?? "OpenAI";
   let provider: AIProvider = "OpenAI";
@@ -85,11 +134,34 @@ export function loadConfig(): TaskConfig {
   }
 
   const timeoutSeconds = parseInt(tl.getInput("timeout") ?? "600", 10) || 600;
-  const maxIterations = parseInt(tl.getInput("max_iterations") ?? "25", 10) || 25;
+  const maxIterations = parseInt(tl.getInput("max_iterations") ?? "30", 10) || 30;
   const maxFileReadLines = parseInt(tl.getInput("max_file_read_lines") ?? "500", 10) || 500;
 
+  const rawConfidence = tl.getInput("min_comment_confidence");
+  const minCommentConfidence = clampNumber(
+    rawConfidence !== undefined && rawConfidence !== "" ? parseFloat(rawConfidence) : 0.7,
+    0,
+    1,
+    0.7
+  );
+
+  const rawDiffContext = tl.getInput("diff_context_lines");
+  const diffContextLines = clampNumber(
+    rawDiffContext !== undefined && rawDiffContext !== "" ? parseInt(rawDiffContext, 10) : 8,
+    1,
+    30,
+    8
+  );
+
+  const rawMaxContext = tl.getInput("max_context_tokens");
+  const maxContextTokens = Math.max(
+    8000,
+    (rawMaxContext !== undefined && rawMaxContext !== "" ? parseInt(rawMaxContext, 10) : 100000) ||
+      100000
+  );
+
   const defaultInstructions =
-    "Act as an expert code reviewer of a Pull Request. Review code changes thoroughly for logic bugs, security vulnerabilities, edge cases, error handling, and performance regressions. Deprioritize trivial formatting nitpicks. Provide actionable and constructive recommendations.";
+    "Act as an elite code reviewer for a Pull Request. Focus exclusively on concrete, verified defects introduced or worsened by this change: logic bugs, security vulnerabilities, unhandled edge cases, error-handling gaps, concurrency issues, and performance regressions. Do not emit speculative advice, diff restatements, or trivial formatting nitpicks. Zero comments is ideal for a clean PR.";
 
   const reviewModeInput = (tl.getInput("review_mode") || "incremental").toLowerCase();
   const reviewMode: ReviewMode = reviewModeInput === "full" ? "full" : "incremental";
@@ -140,6 +212,16 @@ export function loadConfig(): TaskConfig {
       .filter((s) => s.length > 0),
     reviewMode,
     cleanCommentsMode,
+    reasoningEffort: parseReasoningEffort(tl.getInput("reasoning_effort")),
+    apiMode: parseApiMode(tl.getInput("api_mode")),
+    reviewStrategy: parseReviewStrategy(tl.getInput("review_strategy")),
+    enableVerificationPass:
+      tl.getInput("enable_verification_pass") !== undefined
+        ? tl.getBoolInput("enable_verification_pass")
+        : true,
+    minCommentConfidence,
+    diffContextLines,
+    maxContextTokens,
 
     // ADO context
     targetBranch,
