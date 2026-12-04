@@ -1,0 +1,127 @@
+name: Publish Extension to Visual Studio Marketplace
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_bump:
+        description: "Version increment type"
+        type: choice
+        required: true
+        default: "patch"
+        options:
+          - patch
+          - minor
+          - major
+      publish_to_marketplace:
+        description: "Publish packaged VSIX to Visual Studio Marketplace"
+        type: boolean
+        required: false
+        default: true
+      share_with:
+        description: "Optional Azure DevOps org(s) to share with (comma or space separated)"
+        type: string
+        required: false
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: publish-marketplace
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build, Package, and Publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: GPTPullRequestReview/package-lock.json
+
+      - name: Run release script unit tests
+        run: node --test .github/scripts/*.test.mjs
+
+      - name: Resolve and set extension & task versions
+        id: version
+        env:
+          VERSION_BUMP: ${{ inputs.version_bump }}
+        run: node .github/scripts/bump-version.mjs --bump "$VERSION_BUMP"
+
+      - name: Install dependencies, compile, and run task tests
+        working-directory: GPTPullRequestReview
+        run: |
+          npm ci
+          npm test
+
+      - name: Prune devDependencies and test artifacts before packaging
+        working-directory: GPTPullRequestReview
+        run: |
+          rm -rf dist/__tests__
+          npm prune --omit=dev
+
+      - name: Package VSIX
+        id: package
+        run: |
+          mkdir -p dist-vsix
+          npx --yes tfx-cli@0.24.2 extension create --manifest-globs vss-extension.json --output-path dist-vsix --no-prompt
+          VSIX_PATH=$(find dist-vsix -maxdepth 1 -type f -name "*.vsix" | head -n 1)
+          if [ -z "$VSIX_PATH" ]; then
+            echo "::error::No .vsix file produced in dist-vsix."
+            exit 1
+          fi
+          echo "vsix_path=$VSIX_PATH" >> "$GITHUB_OUTPUT"
+          echo "vsix_name=$(basename "$VSIX_PATH")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload VSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: extension-vsix-${{ steps.version.outputs.extension_version }}
+          path: ${{ steps.package.outputs.vsix_path }}
+          if-no-files-found: error
+
+      - name: Publish to Visual Studio Marketplace (Trusted Publishing)
+        id: publish
+        if: ${{ inputs.publish_to_marketplace }}
+        env:
+          SHARE_WITH: ${{ inputs.share_with }}
+          VSIX_PATH: ${{ steps.package.outputs.vsix_path }}
+        run: node .github/scripts/publish-marketplace.mjs --vsix "$VSIX_PATH"
+
+      - name: Write workflow summary
+        if: always()
+        env:
+          PUBLISHER: ${{ steps.version.outputs.publisher }}
+          EXTENSION_ID: ${{ steps.version.outputs.extension_id }}
+          PREV_EXT_VER: ${{ steps.version.outputs.previous_extension_version }}
+          NEXT_EXT_VER: ${{ steps.version.outputs.extension_version }}
+          PREV_TASK_VER: ${{ steps.version.outputs.previous_task_version }}
+          NEXT_TASK_VER: ${{ steps.version.outputs.task_version }}
+          VSIX_NAME: ${{ steps.package.outputs.vsix_name }}
+          PUBLISH_ENABLED: ${{ inputs.publish_to_marketplace }}
+          PUBLISH_OUTCOME: ${{ steps.publish.outcome }}
+        run: |
+          {
+            echo "## Visual Studio Marketplace Release Summary"
+            echo ""
+            echo "| Field | Value |"
+            echo "| :--- | :--- |"
+            echo "| Extension | \`${PUBLISHER}.${EXTENSION_ID}\` |"
+            echo "| Extension Version | \`${PREV_EXT_VER}\` -> \`${NEXT_EXT_VER}\` |"
+            echo "| Task Version | \`${PREV_TASK_VER}\` -> \`${NEXT_TASK_VER}\` |"
+            echo "| VSIX Package | \`${VSIX_NAME:-n/a}\` |"
+            echo "| Publish Enabled | \`${PUBLISH_ENABLED}\` |"
+            echo "| Publish Outcome | \`${PUBLISH_OUTCOME:-skipped}\` |"
+            if [ -n "${PUBLISHER}" ] && [ -n "${EXTENSION_ID}" ]; then
+              echo "| Marketplace | https://marketplace.visualstudio.com/items?itemName=${PUBLISHER}.${EXTENSION_ID} |"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
